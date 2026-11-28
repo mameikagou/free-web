@@ -1,0 +1,50 @@
+{
+  "name": "free-web",
+  "version": "0.1.0",
+  "description": "Minimal, zero-dependency multi-source web search & page fetch CLI for humans and AI agents. Works out of the box with free keyless sources; token-based providers stay off by default.",
+  "type": "module",
+  "license": "MIT",
+  "author": "mameikagou",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mameikagou/free-web.git"
+  },
+  "homepage": "https://github.com/mameikagou/free-web#readme",
+  "bugs": {
+    "url": "https://github.com/mameikagou/free-web/issues"
+  },
+  "keywords": [
+    "web-search",
+    "cli",
+    "ai-agent",
+    "zero-dependency",
+    "keenable",
+    "exa",
+    "parallel",
+    "tavily",
+    "baidu",
+    "v2ex",
+    "readability",
+    "mcp"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "free-web": "./bin/free-web.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "SKILL.md",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

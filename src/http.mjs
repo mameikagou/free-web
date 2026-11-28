@@ -1,0 +1,150 @@
+export const USER_AGENT =
+	"Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
+
+const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
+
+export function assertHttpUrl(rawUrl) {
+	let parsed;
+	try {
+		parsed = new URL(String(rawUrl || "").trim());
+	} catch {
+		throw new Error(`Invalid URL: ${rawUrl}`);
+	}
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		throw new Error(`Unsupported URL protocol: ${parsed.protocol}`);
+	}
+	return parsed.href;
+}
+
+export async function readBodyLimited(response, maxBytes = DEFAULT_MAX_BYTES) {
+	if (!response.body) return "";
+	const reader = response.body.getReader();
+	const chunks = [];
+	let total = 0;
+
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				const keep = value.subarray(0, Math.max(0, value.byteLength - (total - maxBytes)));
+				if (keep.byteLength > 0) chunks.push(keep);
+				await reader.cancel().catch(() => {});
+				break;
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+
+	return Buffer.concat(chunks).toString("utf8");
+}
+
+export async function fetchText(url, options = {}) {
+	const {
+		maxBytes = DEFAULT_MAX_BYTES,
+		timeoutMs = 15000,
+		signal,
+		...init
+	} = options;
+
+	const href = assertHttpUrl(url);
+	const mergedSignal = signal
+		? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+		: AbortSignal.timeout(timeoutMs);
+
+	const response = await fetch(href, {
+		...init,
+		signal: mergedSignal,
+	});
+	const body = await readBodyLimited(response, maxBytes);
+	return { response, body };
+}
+
+export function parseSseOrJsonRpc(rawText) {
+	const trimmed = String(rawText || "").trim();
+	if (!trimmed) return null;
+	if (trimmed.startsWith("{")) {
+		try {
+			return JSON.parse(trimmed);
+		} catch {
+			return null;
+		}
+	}
+
+	const events = trimmed
+		.replace(/\r\n?/g, "\n")
+		.split("\n\n")
+		.map((block) =>
+			block
+				.split("\n")
+				.filter((line) => line.startsWith("data:"))
+				.map((line) => line.slice(5).replace(/^ /, ""))
+				.join("\n")
+				.trim(),
+		)
+		.filter((payload) => payload && payload !== "[DONE]");
+
+	let chosen = null;
+	for (const payload of events) {
+		try {
+			const obj = JSON.parse(payload);
+			if (obj && (Object.hasOwn(obj, "result") || Object.hasOwn(obj, "error"))) {
+				chosen = obj;
+			}
+		} catch {
+			// Ignore non-JSON SSE keepalive events
+		}
+	}
+	return chosen;
+}
+
+export function normalizeUrlForDedup(rawUrl) {
+	try {
+		const u = new URL(String(rawUrl || "").trim());
+		u.hash = "";
+		for (const key of [...u.searchParams.keys()]) {
+			if (key.startsWith("utm_") || key === "spm" || key === "ref" || key === "fbclid" || key === "gclid") {
+				u.searchParams.delete(key);
+			}
+		}
+		const host = u.hostname.toLowerCase().replace(/^www\./, "");
+		const port = u.port ? `:${u.port}` : "";
+		const pathname = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, "") : u.pathname;
+		return `${host}${port}${pathname}${u.search}`;
+	} catch {
+		return String(rawUrl || "").trim();
+	}
+}
+
+export function recencyToIsoDate(recency) {
+	const daysMap = { day: 2, week: 7, month: 30, year: 365 };
+	const days = daysMap[recency];
+	if (!days) return undefined;
+	return new Date(Date.now() - days * 86400 * 1000).toISOString().slice(0, 10);
+}
+
+export function normalizeDateTag(raw) {
+	if (!raw) return "";
+	if (typeof raw === "number" && Number.isFinite(raw)) {
+		const ms = raw > 1e12 ? raw : raw * 1000;
+		return new Date(ms).toISOString().slice(0, 10);
+	}
+	const s = String(raw).trim();
+	const m = s.match(/(\d{4}-\d{2}-\d{2})/);
+	return m ? m[1] : "";
+}
+
+export function clampText(text, maxChars) {
+	const clean = String(text ?? "").trim();
+	if (clean.length <= maxChars) return clean;
+	return `${clean.slice(0, maxChars)}\n\n[truncated: shown ${maxChars} / ${clean.length} chars]`;
+}
+
+export function buildDomainQuery(query, domains) {
+	if (!domains?.length) return query;
+	if (domains.length === 1) return `${query} site:${domains[0]}`;
+	return `${query} (${domains.map((d) => `site:${d}`).join(" OR ")})`;
+}

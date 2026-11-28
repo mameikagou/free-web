@@ -1,0 +1,200 @@
+import {
+	getDefaultSearchProviders,
+	getProviderStatuses,
+	loadConfig,
+	PROVIDER_CATALOG,
+} from "./config.mjs";
+import { htmlToMarkdown, isBlockedOrThinContent } from "./html.mjs";
+import { assertHttpUrl, fetchText, USER_AGENT } from "./http.mjs";
+import { mergeMultiHits, runProvidersWithSoftQuorum } from "./merge.mjs";
+import { searchBaidu } from "./providers/baidu.mjs";
+import { searchDdg } from "./providers/ddg.mjs";
+import { searchExa } from "./providers/exa.mjs";
+import { fetchKeenable, searchKeenable } from "./providers/keenable.mjs";
+import { fetchParallel, isParallelCoolingDown, searchParallel } from "./providers/parallel.mjs";
+import { searchSov2ex } from "./providers/sov2ex.mjs";
+import { fetchTavily, searchTavily } from "./providers/tavily.mjs";
+
+const ALIAS_MAP = new Map();
+for (const p of PROVIDER_CATALOG) {
+	ALIAS_MAP.set(p.id, p.id);
+	for (const alias of p.aliases) ALIAS_MAP.set(alias, p.id);
+}
+
+const SEARCH_RUNNERS = {
+	keenable: searchKeenable,
+	parallel: searchParallel,
+	exa: searchExa,
+	ddg: searchDdg,
+	v2ex: searchSov2ex,
+	tavily: searchTavily,
+	baidu: searchBaidu,
+};
+
+export function resolveProviderList(rawProvider, config = loadConfig()) {
+	const key = String(rawProvider || "auto").trim().toLowerCase();
+	if (key === "auto" || key === "all") {
+		return getDefaultSearchProviders(config);
+	}
+	if (key === "free" || key === "keyless" || key === "fast") {
+		return ["keenable", "parallel", "exa"];
+	}
+	if (key === "dual") {
+		return ["keenable", "parallel"];
+	}
+
+	const parts = key.split(",").map((s) => s.trim()).filter(Boolean);
+	if (!parts.length) return null;
+
+	const resolved = [];
+	for (const part of parts) {
+		const mapped = ALIAS_MAP.get(part);
+		if (!mapped) return null;
+		if (!resolved.includes(mapped)) resolved.push(mapped);
+	}
+	return resolved;
+}
+
+export async function search(query, options = {}) {
+	const config = options.config || loadConfig();
+	const rawProvider = String(options.provider || "auto").trim().toLowerCase();
+	const providerList = resolveProviderList(rawProvider, config);
+	if (!providerList) {
+		throw new Error(
+			`Unsupported provider "${options.provider}". Use auto, free, dual, keenable, parallel, exa, v2ex, ddg, tavily, baidu, or a comma list.`,
+		);
+	}
+
+	const defaultNum = providerList.length >= 3 ? 10 : providerList.length === 2 ? 8 : 5;
+	const num = Math.max(1, Math.min(20, Number(options.num) || defaultNum));
+	const maxSnippet = Math.max(100, Math.min(2000, Number(options.maxSnippet) || 600));
+	const domains = Array.isArray(options.domains) && options.domains.length ? options.domains : undefined;
+	const recency = options.recency ? String(options.recency).toLowerCase() : undefined;
+
+	let activeProviders = providerList;
+	if (providerList.length > 1 && providerList.includes("parallel") && isParallelCoolingDown(config)) {
+		activeProviders = providerList.filter((p) => p !== "parallel");
+	}
+
+	const perSource = activeProviders.length === 1
+		? num
+		: Math.max(4, Math.min(10, Math.ceil(num * 0.6) + 1));
+
+	const runner = (name, signal) =>
+		SEARCH_RUNNERS[name](query, {
+			config,
+			num: perSource,
+			domains,
+			recency,
+			maxSnippet,
+			signal,
+		});
+
+	let { fulfilled, errors } = await runProvidersWithSoftQuorum(activeProviders, runner);
+
+	// Last-resort keyless fallback when default search gets 0 fulfilled sources.
+	const isDefaultMode = rawProvider === "auto" || rawProvider === "all" || rawProvider === "free" || rawProvider === "keyless";
+	if (fulfilled.length === 0 && isDefaultMode && !activeProviders.includes("ddg")) {
+		const fallback = await runProvidersWithSoftQuorum(["ddg"], runner);
+		fulfilled = fallback.fulfilled;
+		errors = [...errors, ...fallback.errors];
+	}
+
+	if (fulfilled.length === 0) {
+		throw new Error(`All search providers failed: ${errors.join(" | ")}`);
+	}
+
+	const hits = fulfilled.length === 1
+		? fulfilled[0].hits.slice(0, num)
+		: mergeMultiHits(fulfilled, num);
+
+	return {
+		query,
+		providers: fulfilled.map((r) => r.provider),
+		errors,
+		hits,
+	};
+}
+
+async function fetchLocalPage(url, { raw = false, timeoutMs = 10000 } = {}) {
+	const href = assertHttpUrl(url);
+	const { response, body } = await fetchText(href, {
+		method: "GET",
+		headers: {
+			accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8",
+			"accept-language": "en-US,en;q=0.9,zh-CN;q=0.8",
+			"user-agent": USER_AGENT,
+		},
+		redirect: "follow",
+		timeoutMs,
+	});
+	if (!response.ok) {
+		throw new Error(`HTTP ${response.status}`);
+	}
+
+	const finalUrl = response.url || href;
+	const contentType = (response.headers.get("content-type") || "").toLowerCase();
+
+	if (raw || contentType.includes("text/plain") || contentType.includes("text/markdown") || contentType.includes("application/json")) {
+		const clean = body.trim();
+		if (!clean) throw new Error("empty response body");
+		return { title: finalUrl, finalUrl, content: clean, source: "local" };
+	}
+
+	const { title, content } = htmlToMarkdown(body, finalUrl);
+	if (isBlockedOrThinContent(title, content)) {
+		throw new Error("local HTML looks JS-gated, blocked, or too short");
+	}
+	return { title, finalUrl, content, source: "local" };
+}
+
+export async function fetchPage(url, options = {}) {
+	const config = options.config || loadConfig();
+	const maxChars = Math.max(500, Math.min(40000, Number(options.maxChars) || 12000));
+	const objective = options.objective ? String(options.objective).trim() : undefined;
+	const rawMode = options.raw
+		? "local"
+		: String(options.provider || "auto").trim().toLowerCase();
+
+	const mode = rawMode === "kn" ? "keenable" : rawMode === "pl" ? "parallel" : rawMode === "tvly" ? "tavily" : rawMode;
+	if (!["auto", "local", "keenable", "parallel", "tavily"].includes(mode)) {
+		throw new Error(`Unsupported fetch provider "${options.provider}". Use auto, local, keenable, parallel, or tavily.`);
+	}
+
+	let chain;
+	if (mode === "auto") {
+		chain = objective ? ["keenable", "parallel", "local"] : ["local", "keenable", "parallel"];
+		if (config.keys.tavily) chain.push("tavily");
+		if (isParallelCoolingDown(config)) {
+			chain = chain.filter((step) => step !== "parallel");
+		}
+	} else {
+		chain = [mode];
+	}
+
+	const errors = [];
+	for (const step of chain) {
+		try {
+			let res;
+			if (step === "local") {
+				res = await fetchLocalPage(url, {
+					raw: Boolean(options.raw),
+					timeoutMs: mode === "auto" ? 8000 : 15000,
+				});
+			} else if (step === "keenable") {
+				res = await fetchKeenable(url, { config, maxChars, objective });
+			} else if (step === "parallel") {
+				res = await fetchParallel(url, { config, objective });
+			} else if (step === "tavily") {
+				res = await fetchTavily(url, { config });
+			}
+			return { ...res, fallbacks: errors };
+		} catch (err) {
+			errors.push(`${step}: ${err?.message || err}`);
+		}
+	}
+
+	throw new Error(`All fetch providers failed: ${errors.join(" | ")}`);
+}
+
+export { getProviderStatuses, loadConfig };

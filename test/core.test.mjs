@@ -1,0 +1,239 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { getDefaultSearchProviders, getProviderStatuses, loadConfig } from "../src/config.mjs";
+import { decodeDdgUrl, htmlToMarkdown, isBlockedOrThinContent, parseDdgHtml } from "../src/html.mjs";
+import { normalizeUrlForDedup, parseSseOrJsonRpc } from "../src/http.mjs";
+import { resolveProviderList } from "../src/index.mjs";
+import { mergeMultiHits, runProvidersWithSoftQuorum } from "../src/merge.mjs";
+import { parseBaiduSearchResponse, searchBaidu } from "../src/providers/baidu.mjs";
+import { parseExaMcpBody } from "../src/providers/exa.mjs";
+import { parseSov2exResponse } from "../src/providers/sov2ex.mjs";
+import { parseTavilySearchResponse, searchTavily } from "../src/providers/tavily.mjs";
+
+test("token-based providers stay off by default and auto-enable when keys exist", () => {
+	const emptyCfg = { keys: { keenable: "", parallel: "", tavily: "", baidu: "" }, clientName: "free-web" };
+	assert.deepEqual(getDefaultSearchProviders(emptyCfg), ["keenable", "parallel", "exa"]);
+
+	const statuses = Object.fromEntries(getProviderStatuses(emptyCfg).map((s) => [s.id, s]));
+	assert.equal(statuses.keenable.status, "on (keyless)");
+	assert.equal(statuses.keenable.inDefaultPool, true);
+	assert.equal(statuses.tavily.status, "off (no token)");
+	assert.equal(statuses.tavily.inDefaultPool, false);
+	assert.equal(statuses.baidu.status, "off (no token)");
+	assert.equal(statuses.baidu.inDefaultPool, false);
+	assert.equal(statuses.v2ex.inDefaultPool, false);
+
+	const keyedCfg = {
+		keys: { keenable: "dummy-kn", parallel: "", tavily: "dummy-tavily", baidu: "dummy-baidu" },
+		clientName: "free-web",
+	};
+	assert.deepEqual(getDefaultSearchProviders(keyedCfg), ["keenable", "parallel", "exa", "tavily", "baidu"]);
+	const keyedStatuses = Object.fromEntries(getProviderStatuses(keyedCfg).map((s) => [s.id, s]));
+	assert.equal(keyedStatuses.keenable.status, "on (keyed)");
+	assert.equal(keyedStatuses.tavily.inDefaultPool, true);
+	assert.equal(keyedStatuses.baidu.inDefaultPool, true);
+});
+
+test("loadConfig reads optional JSON config file cleanly", () => {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "free-web-test-"));
+	const cfgPath = path.join(tmpDir, "config.json");
+	fs.writeFileSync(cfgPath, JSON.stringify({ tavilyApiKey: "dummy-tavily-from-file", baiduApiKey: "dummy-baidu-from-file" }));
+
+	const prevCfg = process.env.FREE_WEB_CONFIG;
+	const prevTavily = process.env.TAVILY_API_KEY;
+	const prevBaidu = process.env.BAIDU_API_KEY;
+	try {
+		process.env.FREE_WEB_CONFIG = cfgPath;
+		delete process.env.TAVILY_API_KEY;
+		delete process.env.BAIDU_API_KEY;
+		const cfg = loadConfig();
+		assert.equal(cfg.keys.tavily, "dummy-tavily-from-file");
+		assert.equal(cfg.keys.baidu, "dummy-baidu-from-file");
+	} finally {
+		if (prevCfg === undefined) delete process.env.FREE_WEB_CONFIG;
+		else process.env.FREE_WEB_CONFIG = prevCfg;
+		if (prevTavily !== undefined) process.env.TAVILY_API_KEY = prevTavily;
+		if (prevBaidu !== undefined) process.env.BAIDU_API_KEY = prevBaidu;
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("resolveProviderList supports presets, aliases, and rejects invalid names", () => {
+	const emptyCfg = { keys: { keenable: "", parallel: "", tavily: "", baidu: "" } };
+	assert.deepEqual(resolveProviderList("auto", emptyCfg), ["keenable", "parallel", "exa"]);
+	assert.deepEqual(resolveProviderList("free", emptyCfg), ["keenable", "parallel", "exa"]);
+	assert.deepEqual(resolveProviderList("dual", emptyCfg), ["keenable", "parallel"]);
+	assert.deepEqual(resolveProviderList("kn,pl,sov2ex,tvly,qianfan", emptyCfg), [
+		"keenable",
+		"parallel",
+		"v2ex",
+		"tavily",
+		"baidu",
+	]);
+	assert.equal(resolveProviderList("nonexistent", emptyCfg), null);
+});
+
+test("token-gated providers fail with actionable message when forced without key", async () => {
+	const emptyCfg = { keys: { keenable: "", parallel: "", tavily: "", baidu: "" } };
+	await assert.rejects(() => searchTavily("test", { config: emptyCfg }), /TAVILY_API_KEY/);
+	await assert.rejects(() => searchBaidu("test", { config: emptyCfg }), /BAIDU_API_KEY/);
+});
+
+test("normalizeUrlForDedup strips tracking params, www, hash, and trailing slashes", () => {
+	assert.equal(
+		normalizeUrlForDedup("https://www.Example.com/docs/intro/?utm_source=x&id=1&spm=2#sec"),
+		"example.com/docs/intro?id=1",
+	);
+});
+
+test("mergeMultiHits prioritizes multi-source consensus, upgrades http->https, and interleaves unique hits", () => {
+	const merged = mergeMultiHits(
+		[
+			{
+				provider: "keenable",
+				hits: [
+					{ title: "K1", url: "https://a.example/1", snippet: "short", publishedAt: "", sources: ["keenable"] },
+					{ title: "Shared", url: "http://www.shared.example/post/", snippet: "tiny", publishedAt: "", sources: ["keenable"] },
+				],
+			},
+			{
+				provider: "exa",
+				hits: [
+					{ title: "Shared", url: "https://shared.example/post?utm_medium=ai", snippet: "much longer authoritative excerpt", publishedAt: "2026-11-20", sources: ["exa"] },
+					{ title: "E2", url: "https://b.example/2", snippet: "exa unique", publishedAt: "", sources: ["exa"] },
+				],
+			},
+		],
+		4,
+	);
+
+	assert.equal(merged.length, 3);
+	assert.equal(merged[0].url, "https://shared.example/post?utm_medium=ai");
+	assert.deepEqual(merged[0].sources, ["keenable", "exa"]);
+	assert.equal(merged[0].snippet, "much longer authoritative excerpt");
+	assert.equal(merged[0].publishedAt, "2026-11-20");
+	assert.deepEqual(merged.slice(1).map((h) => h.title), ["K1", "E2"]);
+});
+
+test("runProvidersWithSoftQuorum resolves promptly after quorum instead of waiting for stalled source", async () => {
+	const t0 = Date.now();
+	const { fulfilled, errors } = await runProvidersWithSoftQuorum(
+		["fast1", "fast2", "slow3"],
+		async (name, signal) => {
+			if (name === "slow3") {
+				await new Promise((resolve, reject) => {
+					const t = setTimeout(resolve, 5000);
+					signal.addEventListener("abort", () => {
+						clearTimeout(t);
+						reject(new Error("aborted"));
+					});
+				});
+			}
+			return { provider: name, hits: [{ title: name, url: `https://${name}.test`, snippet: "", sources: [name] }] };
+		},
+		{ softTotalMs: 80, softGraceMs: 40, hardTimeoutMs: 2000 },
+	);
+	const elapsed = Date.now() - t0;
+	assert.equal(fulfilled.length, 2);
+	assert.equal(errors.length, 1);
+	assert.ok(elapsed < 500, `expected soft quorum < 500ms, got ${elapsed}ms`);
+});
+
+test("parseExaMcpBody handles SSE with Highlights and legacy Text blocks", () => {
+	const sse = `event: message\ndata: ${JSON.stringify({
+		jsonrpc: "2.0",
+		id: 1,
+		result: {
+			content: [
+				{
+					type: "text",
+					text: "Title: First Doc\nURL: https://docs.example.com/a\nPublished: 2026-11-25\nHighlights:\nExact highlight snippet.\n---\nTitle: Second Doc\nURL: https://docs.example.com/b\nText: Legacy text snippet.",
+				},
+			],
+		},
+	})}\n\n`;
+
+	const hits = parseExaMcpBody(sse);
+	assert.equal(hits.length, 2);
+	assert.equal(hits[0].title, "First Doc");
+	assert.equal(hits[0].publishedAt, "2026-11-25");
+	assert.equal(hits[0].snippet, "Exact highlight snippet.");
+	assert.equal(hits[1].snippet, "Legacy text snippet.");
+});
+
+test("parseSseOrJsonRpc handles plain JSON and multi-event SSE", () => {
+	assert.deepEqual(parseSseOrJsonRpc('{"result":{"ok":true}}'), { result: { ok: true } });
+	const multi = 'event: ping\ndata: {}\n\nevent: message\ndata: {"result":{"v":42}}\n\n';
+	assert.deepEqual(parseSseOrJsonRpc(multi), { result: { v: 42 } });
+});
+
+test("parseSov2exResponse, parseTavilySearchResponse, and parseBaiduSearchResponse normalize fields", () => {
+	const v2 = parseSov2exResponse({
+		hits: [
+			{
+				_id: "1162474",
+				highlight: {
+					content: ["Using <em>Claude</em> Code"],
+					"reply_list.content": ["Check <em>proxy</em> settings"],
+				},
+				_source: { id: 1162474, title: "Claude Code Setup", created: "2026-11-20T08:00:00" },
+			},
+		],
+	});
+	assert.equal(v2[0].url, "https://www.v2ex.com/t/1162474");
+	assert.equal(v2[0].publishedAt, "2026-11-20");
+	assert.match(v2[0].snippet, /Using Claude Code.*\[reply\] Check proxy settings/);
+
+	const tv = parseTavilySearchResponse({
+		results: [{ title: "TV", url: "https://tv.test", content: "Body", published_date: "2026-11-22" }],
+	});
+	assert.deepEqual(tv, [{ title: "TV", url: "https://tv.test", snippet: "Body", publishedAt: "2026-11-22", sources: ["tavily"] }]);
+
+	const bd = parseBaiduSearchResponse({
+		references: [
+			{ type: "web", title: "BD", url: "https://bd.test", content: "百度正文", date: "2026-11-24 10:00:00" },
+			{ type: "image", title: "Ignore", url: "https://bd.test/img.png" },
+		],
+	});
+	assert.deepEqual(bd, [{ title: "BD", url: "https://bd.test", snippet: "百度正文", publishedAt: "2026-11-24", sources: ["baidu"] }]);
+});
+
+test("htmlToMarkdown extracts article cleanly and isBlockedOrThinContent flags Cloudflare gate", () => {
+	const html = `<html><head><title>Guide &amp; Spec</title><style>.x{}</style></head>
+	<body>
+		<nav>Noise Nav</nav>
+		<article>
+			<h1>Intro</h1>
+			<p>Read the <a href="/docs">full docs</a> for details. ${"content ".repeat(40)}</p>
+			<pre><code>const x = 1 &lt; 2;</code></pre>
+		</article>
+		<script>alert(1)</script>
+	</body></html>`;
+	const { title, content } = htmlToMarkdown(html, "https://site.test/blog/a");
+	assert.equal(title, "Guide & Spec");
+	assert.match(content, /# Intro/);
+	assert.match(content, /\[full docs\]\(https:\/\/site\.test\/docs\)/);
+	assert.match(content, /const x = 1 < 2;/);
+	assert.doesNotMatch(content, /Noise Nav|alert\(1\)/);
+	assert.equal(isBlockedOrThinContent(title, content), false);
+
+	assert.equal(isBlockedOrThinContent("Just a moment...", "Performing security verification Cloudflare Ray ID 123"), true);
+});
+
+test("parseDdgHtml decodes uddg links and skips ad blocks", () => {
+	const html = `
+		<div class="result result--ad"><a class="result__a" href="https://ad.test">Ad</a></div>
+		<div class="result results_links">
+			<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fnodejs.org%2Fen">Node.js</a>
+			<a class="result__snippet">JavaScript runtime &amp; LTS</a>
+		</div>`;
+	const hits = parseDdgHtml(html);
+	assert.equal(hits.length, 1);
+	assert.equal(hits[0].url, "https://nodejs.org/en");
+	assert.equal(hits[0].snippet, "JavaScript runtime & LTS");
+	assert.equal(decodeDdgUrl("//duckduckgo.com/l/?uddg=https%3A%2F%2Fa.b%2Fc"), "https://a.b/c");
+});
