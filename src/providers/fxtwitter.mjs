@@ -9,14 +9,36 @@ const X_HOSTS = new Set([
 	"mobile.twitter.com",
 	"fxtwitter.com",
 	"vxtwitter.com",
+	"fixupx.com",
+	"fixvx.com",
+	"xcancel.com",
+	"x.latent.space",
 ]);
+
+const X_NOISE_SUBDOMAINS = new Set([
+	"platform.x.com",
+	"platform.twitter.com",
+	"docs.x.com",
+	"devcommunity.x.com",
+	"developer.x.com",
+	"developer.twitter.com",
+	"help.x.com",
+	"help.twitter.com",
+	"ads.x.com",
+	"business.x.com",
+	"about.x.com",
+]);
+
+function isXStatusHost(host) {
+	return X_HOSTS.has(host) || /^nitter\.[a-z0-9.-]+$/i.test(host);
+}
 
 export function parseXStatusUrl(rawUrl) {
 	try {
 		const u = new URL(String(rawUrl || "").trim());
 		if (u.protocol !== "http:" && u.protocol !== "https:") return null;
 		const host = u.hostname.toLowerCase();
-		if (!X_HOSTS.has(host)) return null;
+		if (!isXStatusHost(host)) return null;
 
 		// Match /<handle>/status/<id> or /i/web/status/<id>
 		const parts = u.pathname.split("/").filter(Boolean);
@@ -29,6 +51,25 @@ export function parseXStatusUrl(rawUrl) {
 		return null;
 	} catch {
 		return null;
+	}
+}
+
+export function canonicalizeXStatusUrl(rawUrl) {
+	const parsed = parseXStatusUrl(rawUrl);
+	if (!parsed) return rawUrl;
+	return parsed.user === "i"
+		? `https://x.com/i/web/status/${parsed.id}`
+		: `https://x.com/${parsed.user}/status/${parsed.id}`;
+}
+
+export function isXNoiseUrl(rawUrl, requestedDomains = []) {
+	try {
+		const host = new URL(String(rawUrl || "").trim()).hostname.toLowerCase();
+		if (!X_NOISE_SUBDOMAINS.has(host)) return false;
+		const requested = new Set((requestedDomains || []).map((d) => String(d || "").toLowerCase()));
+		return !requested.has(host);
+	} catch {
+		return false;
 	}
 }
 

@@ -12,7 +12,12 @@ import { mergeMultiHits, runProvidersWithSoftQuorum } from "../src/merge.mjs";
 import { parseArxivAtomXml } from "../src/providers/arxiv.mjs";
 import { parseBaiduSearchResponse, searchBaidu } from "../src/providers/baidu.mjs";
 import { parseExaMcpBody } from "../src/providers/exa.mjs";
-import { parseFxTwitterResponse, parseXStatusUrl } from "../src/providers/fxtwitter.mjs";
+import {
+	canonicalizeXStatusUrl,
+	isXNoiseUrl,
+	parseFxTwitterResponse,
+	parseXStatusUrl,
+} from "../src/providers/fxtwitter.mjs";
 import { parseGithubIssuesResponse, parseGithubReposResponse } from "../src/providers/github.mjs";
 import { parseHnResponse } from "../src/providers/hn.mjs";
 import { parseJinaReaderBody } from "../src/providers/jina.mjs";
@@ -283,10 +288,27 @@ test("resolveVerticalRoute routes exclusive vertical domains and enriches mixed 
 	assert.deepEqual(resolveVerticalRoute(["example.com"]), { exclusive: null, extra: [] });
 });
 
-test("parseXStatusUrl and parseFxTwitterResponse handle x.com status URLs and quoted tweets", () => {
+test("parseXStatusUrl and parseFxTwitterResponse handle x.com status URLs, mirrors, noise filter, and quoted tweets", () => {
 	assert.deepEqual(parseXStatusUrl("https://x.com/jack/status/20?s=20"), { user: "jack", id: "20" });
 	assert.deepEqual(parseXStatusUrl("https://mobile.twitter.com/i/web/status/12345"), { user: "i", id: "12345" });
+	assert.deepEqual(parseXStatusUrl("https://nitter.gq/_mohansolo/status/2127253691384348984"), {
+		user: "_mohansolo",
+		id: "2127253691384348984",
+	});
+	assert.deepEqual(parseXStatusUrl("https://x.latent.space/OfficialLoganK/status/2127233755140243928"), {
+		user: "OfficialLoganK",
+		id: "2127233755140243928",
+	});
 	assert.equal(parseXStatusUrl("https://x.com/jack"), null);
+
+	assert.equal(
+		canonicalizeXStatusUrl("https://nitter.gq/_mohansolo/status/2127253691384348984"),
+		"https://x.com/_mohansolo/status/2127253691384348984",
+	);
+	assert.equal(isXNoiseUrl("https://platform.x.com/embed/Tweet.html?id=123", ["x.com"]), true);
+	assert.equal(isXNoiseUrl("https://docs.x.com/tools/llms-txt", ["x.com"]), true);
+	assert.equal(isXNoiseUrl("https://docs.x.com/tools/llms-txt", ["docs.x.com"]), false);
+	assert.equal(isXNoiseUrl("https://x.com/sundarpichai/status/2127253022636130380", ["x.com"]), false);
 
 	const res = parseFxTwitterResponse(
 		{

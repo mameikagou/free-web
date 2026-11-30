@@ -11,7 +11,7 @@ import { searchArxiv } from "./providers/arxiv.mjs";
 import { searchBaidu } from "./providers/baidu.mjs";
 import { searchDdg } from "./providers/ddg.mjs";
 import { searchExa } from "./providers/exa.mjs";
-import { fetchFxTwitter, parseXStatusUrl } from "./providers/fxtwitter.mjs";
+import { canonicalizeXStatusUrl, fetchFxTwitter, isXNoiseUrl, parseXStatusUrl } from "./providers/fxtwitter.mjs";
 import { searchGithub } from "./providers/github.mjs";
 import { searchHn } from "./providers/hn.mjs";
 import { fetchJina } from "./providers/jina.mjs";
@@ -163,9 +163,22 @@ export async function search(query, options = {}) {
 		throw new Error(`All search providers failed: ${errors.join(" | ")}`);
 	}
 
-	const hits = fulfilled.length === 1
-		? fulfilled[0].hits.slice(0, num)
-		: mergeMultiHits(fulfilled, num);
+	const targetsX = (domains || []).some((d) => d === "x.com" || d === "twitter.com");
+	const cleanedFulfilled = targetsX
+		? fulfilled.map((sr) => ({
+				...sr,
+				hits: (sr.hits || [])
+					.filter((h) => !isXNoiseUrl(h.url, domains))
+					.map((h) => {
+						const canonical = canonicalizeXStatusUrl(h.url);
+						return canonical !== h.url ? { ...h, url: canonical } : h;
+					}),
+			}))
+		: fulfilled;
+
+	const hits = cleanedFulfilled.length === 1
+		? cleanedFulfilled[0].hits.slice(0, num)
+		: mergeMultiHits(cleanedFulfilled, num);
 
 	return {
 		query,
