@@ -10,10 +10,12 @@ import { mergeMultiHits, runProvidersWithSoftQuorum } from "./merge.mjs";
 import { searchBaidu } from "./providers/baidu.mjs";
 import { searchDdg } from "./providers/ddg.mjs";
 import { searchExa } from "./providers/exa.mjs";
+import { searchHn } from "./providers/hn.mjs";
 import { fetchKeenable, searchKeenable } from "./providers/keenable.mjs";
 import { fetchParallel, isParallelCoolingDown, searchParallel } from "./providers/parallel.mjs";
 import { searchSov2ex } from "./providers/sov2ex.mjs";
 import { fetchTavily, searchTavily } from "./providers/tavily.mjs";
+import { parseSearchQuery, resolveVerticalRoute } from "./query.mjs";
 
 const ALIAS_MAP = new Map();
 for (const p of PROVIDER_CATALOG) {
@@ -27,6 +29,7 @@ const SEARCH_RUNNERS = {
 	exa: searchExa,
 	ddg: searchDdg,
 	v2ex: searchSov2ex,
+	hn: searchHn,
 	tavily: searchTavily,
 	baidu: searchBaidu,
 };
@@ -61,41 +64,84 @@ export async function search(query, options = {}) {
 	const providerList = resolveProviderList(rawProvider, config);
 	if (!providerList) {
 		throw new Error(
-			`Unsupported provider "${options.provider}". Use auto, free, dual, keenable, parallel, exa, v2ex, ddg, tavily, baidu, or a comma list.`,
+			`Unsupported provider "${options.provider}". Use auto, free, dual, keenable, parallel, exa, v2ex, hn, ddg, tavily, baidu, or a comma list.`,
 		);
 	}
+
+	const parsedQuery = parseSearchQuery(query, options.domains);
+	const cleanQuery = parsedQuery.cleanQuery;
+	const domains = parsedQuery.domains;
+	const isDefaultMode =
+		rawProvider === "auto" || rawProvider === "all" || rawProvider === "free" || rawProvider === "keyless";
 
 	const defaultNum = providerList.length >= 3 ? 10 : providerList.length === 2 ? 8 : 5;
 	const num = Math.max(1, Math.min(20, Number(options.num) || defaultNum));
 	const maxSnippet = Math.max(100, Math.min(2000, Number(options.maxSnippet) || 600));
-	const domains = Array.isArray(options.domains) && options.domains.length ? options.domains : undefined;
 	const recency = options.recency ? String(options.recency).toLowerCase() : undefined;
 
-	let activeProviders = providerList;
-	if (providerList.length > 1 && providerList.includes("parallel") && isParallelCoolingDown(config)) {
-		activeProviders = providerList.filter((p) => p !== "parallel");
+	let activeProviders = [...providerList];
+	if (activeProviders.length > 1 && activeProviders.includes("parallel") && isParallelCoolingDown(config)) {
+		activeProviders = activeProviders.filter((p) => p !== "parallel");
 	}
 
-	const perSource = activeProviders.length === 1
-		? num
-		: Math.max(4, Math.min(10, Math.ceil(num * 0.6) + 1));
+	const verticalRoute = isDefaultMode ? resolveVerticalRoute(domains) : { exclusive: null, extra: [] };
+	if (verticalRoute.extra.length) {
+		for (const vp of [...verticalRoute.extra].reverse()) {
+			if (!activeProviders.includes(vp)) activeProviders.unshift(vp);
+		}
+	}
 
-	const runner = (name, signal) =>
-		SEARCH_RUNNERS[name](query, {
-			config,
-			num: perSource,
-			domains,
-			recency,
-			maxSnippet,
-			signal,
-		});
+	const runForPool = (pool) => {
+		const perSource = pool.length === 1
+			? num
+			: Math.max(4, Math.min(10, Math.ceil(num * 0.6) + 1));
 
-	let { fulfilled, errors } = await runProvidersWithSoftQuorum(activeProviders, runner);
+		const runner = (name, signal) => {
+			const providerQuery =
+				name === "hn" || name === "v2ex"
+					? cleanQuery
+					: cleanQuery || parsedQuery.rawQuery;
+			return SEARCH_RUNNERS[name](providerQuery, {
+				config,
+				num: perSource,
+				domains,
+				recency,
+				maxSnippet,
+				signal,
+			});
+		};
+		return runProvidersWithSoftQuorum(pool, runner);
+	};
+
+	let fulfilled = [];
+	let errors = [];
+
+	// Fast-path exclusive vertical (e.g. site:news.ycombinator.com -> hn, site:v2ex.com -> v2ex).
+	// Falls back to the general pool automatically if the vertical fails or returns 0 hits.
+	if (verticalRoute.exclusive) {
+		const verticalRes = await runForPool([verticalRoute.exclusive]);
+		if (verticalRes.fulfilled.length && verticalRes.fulfilled[0].hits.length > 0) {
+			fulfilled = verticalRes.fulfilled;
+			errors = verticalRes.errors;
+		} else {
+			if (verticalRes.errors.length) {
+				errors = [...verticalRes.errors];
+			} else {
+				errors = [`${verticalRoute.exclusive}: 0 hits, fell back to general pool`];
+			}
+			const generalRes = await runForPool(activeProviders);
+			fulfilled = generalRes.fulfilled;
+			errors = [...errors, ...generalRes.errors];
+		}
+	} else {
+		const res = await runForPool(activeProviders);
+		fulfilled = res.fulfilled;
+		errors = res.errors;
+	}
 
 	// Last-resort keyless fallback when default search gets 0 fulfilled sources.
-	const isDefaultMode = rawProvider === "auto" || rawProvider === "all" || rawProvider === "free" || rawProvider === "keyless";
 	if (fulfilled.length === 0 && isDefaultMode && !activeProviders.includes("ddg")) {
-		const fallback = await runProvidersWithSoftQuorum(["ddg"], runner);
+		const fallback = await runForPool(["ddg"]);
 		fulfilled = fallback.fulfilled;
 		errors = [...errors, ...fallback.errors];
 	}

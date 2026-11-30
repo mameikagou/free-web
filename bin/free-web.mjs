@@ -49,8 +49,8 @@ Search options:
   --provider <spec>         auto (default: keyless + any configured token providers)
                             free (keenable+parallel+exa, strictly keyless)
                             dual (keenable+parallel)
-                            or any comma list: keenable,parallel,exa,v2ex,ddg,tavily,baidu
-  --domain <d1,d2>          Restrict to specific domain(s)
+                            or any comma list: keenable,parallel,exa,v2ex,hn,ddg,tavily,baidu
+  --domain <d1,d2>          Restrict to specific domain(s) (inline site: also supported)
   --recency <window>        day | week | month | year
   --max-snippet <chars>     Max snippet length per result (default: 600)
   --json                    Output machine-readable JSON
@@ -63,7 +63,7 @@ Fetch options:
   --json                    Output machine-readable JSON
 
 Zero-config defaults:
-  Works out of the box with keenable + parallel + exa (ddg fallback, v2ex on-demand).
+  Works out of the box with keenable + parallel + exa (ddg fallback; v2ex/hn auto-routed on site:).
   Token-based providers (tavily, baidu) stay OFF until you set their env var or config file:
     TAVILY_API_KEY / BAIDU_API_KEY / KEENABLE_API_KEY / PARALLEL_API_KEY
     or ${getConfigPath()}`);

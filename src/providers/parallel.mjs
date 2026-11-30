@@ -1,9 +1,22 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getCacheDir, readJsonSafe } from "../config.mjs";
-import { buildDomainQuery, fetchText, normalizeDateTag, parseSseOrJsonRpc } from "../http.mjs";
+import {
+	buildDomainQuery,
+	fetchText,
+	normalizeDateTag,
+	parseSseOrJsonRpc,
+	recencyToIsoDate,
+} from "../http.mjs";
 
-const PARALLEL_MCP_URL = "https://mcp.parallel.ai/mcp";
+const PARALLEL_MCP_URLS = [
+	"https://mcp.parallel.ai/mcp",
+	"https://search.parallel.ai/mcp",
+];
+const PARALLEL_REST_SEARCH_URL = "https://api.parallel.ai/v1beta/search";
+const PARALLEL_REST_EXTRACT_URL = "https://api.parallel.ai/v1beta/extract";
+const PARALLEL_BETA_HEADER = "search-extract-2025-10-10";
+
 const SESSION_TTL_MS = 20 * 60 * 1000;
 const ANON_COOLDOWN_MS = 10 * 60 * 1000;
 
@@ -32,20 +45,32 @@ export function isParallelCoolingDown(config) {
 	return typeof data.cooldownUntil === "number" && Date.now() < data.cooldownUntil;
 }
 
-function loadSession() {
+function loadSession(endpointUrl) {
 	const data = loadState();
+	const entry = data.sessions?.[endpointUrl];
 	if (
-		typeof data.sessionId === "string" &&
-		data.sessionId &&
-		typeof data.createdAt === "number" &&
-		Date.now() - data.createdAt < SESSION_TTL_MS
+		typeof entry?.sessionId === "string" &&
+		entry.sessionId &&
+		typeof entry.createdAt === "number" &&
+		Date.now() - entry.createdAt < SESSION_TTL_MS
 	) {
-		return data.sessionId;
+		return entry.sessionId;
 	}
 	return null;
 }
 
-function baseHeaders(config, sessionId) {
+function saveSession(endpointUrl, sessionId) {
+	const data = loadState();
+	const sessions = { ...(data.sessions || {}) };
+	if (sessionId) {
+		sessions[endpointUrl] = { sessionId, createdAt: Date.now() };
+	} else {
+		delete sessions[endpointUrl];
+	}
+	saveState({ sessions });
+}
+
+function mcpHeaders(config, sessionId) {
 	const headers = {
 		"content-type": "application/json",
 		accept: "application/json, text/event-stream",
@@ -59,10 +84,27 @@ function baseHeaders(config, sessionId) {
 	return headers;
 }
 
-async function initSession(config, signal) {
-	const { response, body } = await fetchText(PARALLEL_MCP_URL, {
+function restHeaders(apiKey) {
+	return {
+		accept: "application/json",
+		"content-type": "application/json",
+		"x-api-key": apiKey,
+		"parallel-beta": PARALLEL_BETA_HEADER,
+	};
+}
+
+class ParallelRateLimitError extends Error {
+	constructor(message) {
+		super(message);
+		this.name = "ParallelRateLimitError";
+		this.isRateLimit = true;
+	}
+}
+
+async function initMcpSession(endpointUrl, config, signal) {
+	const { response, body } = await fetchText(endpointUrl, {
 		method: "POST",
-		headers: baseHeaders(config, null),
+		headers: mcpHeaders(config, null),
 		body: JSON.stringify({
 			jsonrpc: "2.0",
 			id: 1,
@@ -74,32 +116,31 @@ async function initSession(config, signal) {
 			},
 		}),
 		redirect: "error",
-		timeoutMs: 12000,
+		timeoutMs: 6000,
 		signal,
 	});
 	if (response.status === 429) {
-		if (!config.keys.parallel) {
-			saveState({ cooldownUntil: Date.now() + ANON_COOLDOWN_MS });
-		}
-		throw new Error("HTTP 429 anonymous rate limit (get a free key at https://platform.parallel.ai/ and set PARALLEL_API_KEY to lift)");
+		throw new ParallelRateLimitError(
+			"HTTP 429 anonymous rate limit (get a free key at https://platform.parallel.ai/ and set PARALLEL_API_KEY to lift)",
+		);
 	}
 	if (!response.ok) {
 		throw new Error(`init HTTP ${response.status}: ${body.slice(0, 180)}`);
 	}
 	const sid = response.headers.get("mcp-session-id");
-	if (sid) saveState({ sessionId: sid, createdAt: Date.now() });
+	if (sid) saveSession(endpointUrl, sid);
 	return sid;
 }
 
-async function callParallelTool(config, toolName, args, signal) {
-	let sid = loadSession();
+async function callMcpEndpoint(endpointUrl, config, toolName, args, signal) {
+	let sid = loadSession(endpointUrl);
 	let retried = false;
 
 	while (true) {
-		if (!sid) sid = await initSession(config, signal);
-		const { response, body } = await fetchText(PARALLEL_MCP_URL, {
+		if (!sid) sid = await initMcpSession(endpointUrl, config, signal);
+		const { response, body } = await fetchText(endpointUrl, {
 			method: "POST",
-			headers: baseHeaders(config, sid),
+			headers: mcpHeaders(config, sid),
 			body: JSON.stringify({
 				jsonrpc: "2.0",
 				id: 2,
@@ -119,16 +160,15 @@ async function callParallelTool(config, toolName, args, signal) {
 				response.status === 410 ||
 				/session/i.test(obj?.error?.message || ""));
 		if (stale) {
-			saveState({ sessionId: null, createdAt: 0 });
+			saveSession(endpointUrl, null);
 			sid = null;
 			retried = true;
 			continue;
 		}
 		if (response.status === 429) {
-			if (!config.keys.parallel) {
-				saveState({ cooldownUntil: Date.now() + ANON_COOLDOWN_MS });
-			}
-			throw new Error("HTTP 429 anonymous rate limit (get a free key at https://platform.parallel.ai/ and set PARALLEL_API_KEY to lift)");
+			throw new ParallelRateLimitError(
+				"HTTP 429 anonymous rate limit (get a free key at https://platform.parallel.ai/ and set PARALLEL_API_KEY to lift)",
+			);
 		}
 		if (!response.ok) {
 			throw new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
@@ -146,19 +186,91 @@ async function callParallelTool(config, toolName, args, signal) {
 	}
 }
 
+async function callParallelMcp(config, toolName, args, signal) {
+	const errors = [];
+	let allRateLimited = true;
+
+	for (const endpointUrl of PARALLEL_MCP_URLS) {
+		try {
+			return await callMcpEndpoint(endpointUrl, config, toolName, args, signal);
+		} catch (err) {
+			if (!err?.isRateLimit) allRateLimited = false;
+			errors.push(`${new URL(endpointUrl).host}: ${err?.message || err}`);
+		}
+	}
+
+	if (allRateLimited && !config.keys.parallel) {
+		saveState({ cooldownUntil: Date.now() + ANON_COOLDOWN_MS });
+	}
+	throw new Error(errors.join(" | "));
+}
+
+async function searchParallelRest(query, opts) {
+	const { config, num = 8, domains, recency, maxSnippet = 600, signal } = opts;
+	const sourcePolicy = {};
+	if (domains?.length) sourcePolicy.include_domains = domains;
+	const afterDate = recencyToIsoDate(recency);
+	if (afterDate) sourcePolicy.after_date = afterDate;
+
+	const payload = {
+		objective: query,
+		search_queries: [query],
+		max_results: num,
+		excerpts: { max_chars_per_result: Math.max(maxSnippet, 1200) },
+		...(Object.keys(sourcePolicy).length ? { source_policy: sourcePolicy } : {}),
+	};
+
+	const { response, body } = await fetchText(PARALLEL_REST_SEARCH_URL, {
+		method: "POST",
+		headers: restHeaders(config.keys.parallel),
+		body: JSON.stringify(payload),
+		timeoutMs: 18000,
+		signal,
+	});
+	if (!response.ok) {
+		throw new Error(`REST HTTP ${response.status}: ${body.slice(0, 180)}`);
+	}
+	return JSON.parse(body);
+}
+
+async function fetchParallelRest(url, opts) {
+	const { config, objective, signal } = opts;
+	const payload = objective
+		? { urls: [url], objective, excerpts: true, full_content: false }
+		: { urls: [url], excerpts: false, full_content: true };
+
+	const { response, body } = await fetchText(PARALLEL_REST_EXTRACT_URL, {
+		method: "POST",
+		headers: restHeaders(config.keys.parallel),
+		body: JSON.stringify(payload),
+		timeoutMs: 18000,
+		signal,
+	});
+	if (!response.ok) {
+		throw new Error(`REST HTTP ${response.status}: ${body.slice(0, 180)}`);
+	}
+	return JSON.parse(body);
+}
+
 export async function searchParallel(query, opts) {
 	const { config, num = 8, domains, recency, signal } = opts;
-	const searchQuery = buildDomainQuery(query, domains);
-	const objective = recency
-		? `${query} (focus on results from the past ${recency})`
-		: query;
 
-	const parsed = await callParallelTool(
-		config,
-		"web_search",
-		{ objective, search_queries: [searchQuery] },
-		signal,
-	);
+	let parsed;
+	if (config?.keys?.parallel) {
+		parsed = await searchParallelRest(query, opts);
+	} else {
+		const searchQuery = buildDomainQuery(query, domains);
+		const objective = recency
+			? `${query} (focus on results from the past ${recency})`
+			: query;
+		parsed = await callParallelMcp(
+			config,
+			"web_search",
+			{ objective, search_queries: [searchQuery] },
+			signal,
+		);
+	}
+
 	const hits = (parsed.results || [])
 		.slice(0, num)
 		.map((r) => ({
@@ -177,11 +289,17 @@ export async function searchParallel(query, opts) {
 
 export async function fetchParallel(url, opts) {
 	const { config, objective, signal } = opts;
-	const args = objective
-		? { urls: [url], objective }
-		: { urls: [url], full_content: true };
 
-	const parsed = await callParallelTool(config, "web_fetch", args, signal);
+	let parsed;
+	if (config?.keys?.parallel) {
+		parsed = await fetchParallelRest(url, opts);
+	} else {
+		const args = objective
+			? { urls: [url], objective }
+			: { urls: [url], full_content: true };
+		parsed = await callParallelMcp(config, "web_fetch", args, signal);
+	}
+
 	const item = (parsed.results || [])[0];
 	if (!item) {
 		const errItem = (parsed.errors || [])[0];

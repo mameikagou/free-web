@@ -11,8 +11,10 @@ import { resolveProviderList } from "../src/index.mjs";
 import { mergeMultiHits, runProvidersWithSoftQuorum } from "../src/merge.mjs";
 import { parseBaiduSearchResponse, searchBaidu } from "../src/providers/baidu.mjs";
 import { parseExaMcpBody } from "../src/providers/exa.mjs";
+import { parseHnResponse } from "../src/providers/hn.mjs";
 import { parseSov2exResponse } from "../src/providers/sov2ex.mjs";
 import { parseTavilySearchResponse, searchTavily } from "../src/providers/tavily.mjs";
+import { parseSearchQuery, resolveVerticalRoute } from "../src/query.mjs";
 
 test("token-based providers stay off by default and auto-enable when keys exist", () => {
 	const emptyCfg = { keys: { keenable: "", parallel: "", tavily: "", baidu: "" }, clientName: "free-web" };
@@ -70,10 +72,11 @@ test("resolveProviderList supports presets, aliases, and rejects invalid names",
 	assert.deepEqual(resolveProviderList("auto", emptyCfg), ["keenable", "parallel", "exa"]);
 	assert.deepEqual(resolveProviderList("free", emptyCfg), ["keenable", "parallel", "exa"]);
 	assert.deepEqual(resolveProviderList("dual", emptyCfg), ["keenable", "parallel"]);
-	assert.deepEqual(resolveProviderList("kn,pl,sov2ex,tvly,qianfan", emptyCfg), [
+	assert.deepEqual(resolveProviderList("kn,pl,sov2ex,hackernews,tvly,qianfan", emptyCfg), [
 		"keenable",
 		"parallel",
 		"v2ex",
+		"hn",
 		"tavily",
 		"baidu",
 	]);
@@ -239,4 +242,59 @@ test("parseDdgHtml decodes uddg links and skips ad blocks", () => {
 	assert.equal(hits[0].url, "https://nodejs.org/en");
 	assert.equal(hits[0].snippet, "JavaScript runtime & LTS");
 	assert.equal(decodeDdgUrl("//duckduckgo.com/l/?uddg=https%3A%2F%2Fa.b%2Fc"), "https://a.b/c");
+});
+
+test("parseSearchQuery extracts inline site: directives and merges with explicit domains", () => {
+	const p1 = parseSearchQuery("site:news.ycombinator.com antigravity ban", undefined);
+	assert.equal(p1.cleanQuery, "antigravity ban");
+	assert.deepEqual(p1.domains, ["news.ycombinator.com"]);
+
+	const p2 = parseSearchQuery("claude code site:https://www.v2ex.com/t/", ["github.com"]);
+	assert.equal(p2.cleanQuery, "claude code");
+	assert.deepEqual(p2.domains, ["github.com", "v2ex.com"]);
+
+	const p3 = parseSearchQuery("site:news.ycombinator.com", undefined);
+	assert.equal(p3.cleanQuery, "");
+	assert.deepEqual(p3.domains, ["news.ycombinator.com"]);
+});
+
+test("resolveVerticalRoute routes exclusive v2ex/hn domains and enriches mixed lists", () => {
+	assert.deepEqual(resolveVerticalRoute(["news.ycombinator.com"]), { exclusive: "hn", extra: [] });
+	assert.deepEqual(resolveVerticalRoute(["v2ex.com"]), { exclusive: "v2ex", extra: [] });
+	assert.deepEqual(resolveVerticalRoute(["news.ycombinator.com", "github.com"]), {
+		exclusive: null,
+		extra: ["hn"],
+	});
+	assert.deepEqual(resolveVerticalRoute(["github.com"]), { exclusive: null, extra: [] });
+});
+
+test("parseHnResponse normalizes stories and comments with metadata", () => {
+	const hits = parseHnResponse({
+		hits: [
+			{
+				objectID: "42001",
+				title: "Show HN: free-web",
+				url: "https://github.com/mameikagou/free-web",
+				author: "alice",
+				points: 180,
+				num_comments: 42,
+				story_text: "<p>Zero-dep &amp; fast</p>",
+				created_at: "2026-11-30T10:00:00.000Z",
+			},
+			{
+				objectID: "42002",
+				story_title: "Show HN: free-web",
+				author: "bob",
+				comment_text: "Works &#x27;great&#x27;!",
+				created_at: "2026-11-30T11:00:00.000Z",
+			},
+		],
+	});
+	assert.equal(hits.length, 2);
+	assert.equal(hits[0].url, "https://news.ycombinator.com/item?id=42001");
+	assert.equal(hits[0].publishedAt, "2026-11-30");
+	assert.match(hits[0].snippet, /180 pts · 42 comments · by alice/);
+	assert.match(hits[0].snippet, /Zero-dep & fast/);
+	assert.equal(hits[1].title, "Show HN: free-web");
+	assert.match(hits[1].snippet, /Works 'great'!/);
 });

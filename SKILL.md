@@ -11,7 +11,7 @@ Use the `free-web` CLI for fast web search and clean page extraction.
 
 - **Multi-source search (default keyless pool + any configured token providers)**:
   ```bash
-  free-web search "<query>" [-n 10] [--provider auto|free|dual|keenable|parallel|exa|v2ex|ddg|tavily|baidu] [--domain d1,d2] [--recency day|week|month|year] [--json]
+  free-web search "<query>" [-n 10] [--provider auto|free|dual|keenable|parallel|exa|v2ex|hn|ddg|tavily|baidu] [--domain d1,d2] [--recency day|week|month|year] [--json]
   ```
 - **Clean page fetch (local HTML-to-Markdown -> automatic Keenable/Parallel fallback)**:
   ```bash
@@ -25,7 +25,7 @@ Use the `free-web` CLI for fast web search and clean page extraction.
 ## Tips
 
 - Default `free-web search` runs `keenable + parallel + exa` concurrently (plus `tavily`/`baidu` automatically if `TAVILY_API_KEY`/`BAIDU_API_KEY` is set) and ranks multi-source consensus hits first.
-- Use `--provider v2ex` (or `--provider keenable,exa,v2ex`) when searching Chinese developer discussions on V2EX.
+- Inline `site:` directives (e.g. `site:news.ycombinator.com ...` or `site:v2ex.com ...`) are automatically extracted and routed to dedicated keyless vertical indexes (`hn` / `v2ex`) with automatic fallback to the general pool, or you can invoke `--provider hn` / `--provider v2ex` directly.
 - Pass `--objective "<question>"` to `free-web fetch` on large documentation pages to extract only the relevant sections and save context tokens.
 
 ## Guiding the User to Add Optional Free-Tier Tokens

@@ -40,10 +40,11 @@ node free-web/bin/free-web.mjs search "TypeScript 5.8 更新内容"
 | 渠道 | 默认状态 | 是否需 Token | 能力 | 说明 |
 | --- | --- | --- | --- | --- |
 | **`keenable`** | **默认开启** | 免 Key | 搜索 + 抓正文 | 免费公开接口（~400–800ms，每 IP 1,000 次/小时）；配 `KEENABLE_API_KEY` 可免费升至 10 万次/月 |
-| **`parallel`** | **默认开启** | 免 Key | 搜索 + 抓正文 | 免费公开 MCP；匿名触发 `429` 后自动静默冷却 10 分钟；配 `PARALLEL_API_KEY` 可解除限流 |
+| **`parallel`** | **默认开启** | 免 Key | 搜索 + 抓正文 | 免费公开 MCP（`mcp.parallel.ai/mcp` 优先 + `search.parallel.ai/mcp` 自动回退）；匿名均触发 `429` 后静默冷却 10 分钟；配 `PARALLEL_API_KEY` 切换原生 REST API |
 | **`exa`** | **默认开启** | 免 Key | 搜索 | 免费公开 MCP；技术文档、GitHub 及微信/知乎/Linux.do/V2EX 收录表现突出 |
 | **`ddg`** | 兜底回退 | 免 Key | 搜索 | DuckDuckGo HTML，仅在主渠道全挂时自动兜底，或手动 `--provider ddg` |
-| **`v2ex`** | 按需调用 | 免 Key | 搜索 | SOV2EX 站内引擎，支持正文 + 评论高亮，用 `--provider v2ex` 或 `--provider keenable,exa,v2ex` |
+| **`v2ex`** | 按需 / 自动路由 | 免 Key | 搜索 | SOV2EX 站内引擎，支持正文 + 评论高亮（`site:v2ex.com` / `--domain v2ex.com` 自动直达，或 `--provider v2ex`） |
+| **`hn`** | 按需 / 自动路由 | 免 Key | 搜索 | Hacker News Algolia 公开索引，覆盖全部帖子与评论（`site:news.ycombinator.com` 自动直达，或 `--provider hn`） |
 | **`tavily`** | **默认关闭** | `TAVILY_API_KEY` | 搜索 + 抓正文 | 配了 Key 自动加入默认池（免费额度 1,000 次/月，中文论坛补漏好用） |
 | **`baidu`** | **默认关闭** | `BAIDU_API_KEY` | 搜索 | 百度千帆 v2 AI 搜索，配了 Key 自动加入默认池（免费 1,500 次/月，贴吧/中文老论坛全） |
 
@@ -64,8 +65,9 @@ free-web search "英伟达最新财报 营收 guidance"
 # 强制只跑免 Key 源（忽略已配的 Token 源）
 free-web search "rust async traits" --provider free
 
-# 查中文极客讨论：通用源 + V2EX 站内并发
-free-web search "Claude Code 代理配置" --provider keenable,exa,v2ex
+# 写 site: 自动识别并秒级路由到垂直引擎（HN / V2EX），失败自动回退通用池
+free-web search "site:news.ycombinator.com antigravity"
+free-web search "site:v2ex.com Claude Code"
 
 # 限定域名、时间范围、输出 JSON
 free-web search "CVE advisory" --domain github.com,nvd.nist.gov --recency week -n 8 --json

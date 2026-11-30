@@ -40,10 +40,11 @@ node free-web/bin/free-web.mjs search "TypeScript 5.8 release notes"
 | Provider | Default | Auth Needed | Capabilities | Notes |
 | --- | --- | --- | --- | --- |
 | **`keenable`** | **ON** | None | Search + Fetch | Free `/v1/search/public` & `/v1/fetch/public` (~400–800ms, 1,000 req/h/IP). Optional `KEENABLE_API_KEY` upgrades to 100k/mo free tier. |
-| **`parallel`** | **ON** | None | Search + Fetch | Free public MCP (`web_search` + `web_fetch`). Auto 10m cooldown on anonymous `429`. Optional `PARALLEL_API_KEY` lifts limit. |
+| **`parallel`** | **ON** | None | Search + Fetch | Free public MCP (`mcp.parallel.ai/mcp` with `search.parallel.ai/mcp` fallback). Auto 10m cooldown on anonymous `429`. Optional `PARALLEL_API_KEY` switches to native REST API. |
 | **`exa`** | **ON** | None | Search | Free public MCP (`web_search_exa`). Strong on docs, GitHub, and Chinese tech/WeChat/Zhihu/Linux.do/V2EX pages. |
 | **`ddg`** | Fallback | None | Search | DuckDuckGo HTML fallback — only invoked automatically if all primary sources fail, or via `--provider ddg`. |
-| **`v2ex`** | On-demand | None | Search | Keyless SOV2EX search for V2EX topics & reply highlights (`--provider v2ex` or `--provider keenable,exa,v2ex`). |
+| **`v2ex`** | On-demand | None | Search | Keyless SOV2EX search for V2EX topics & reply highlights (auto-routed on `site:v2ex.com` / `--domain v2ex.com`, or `--provider v2ex`). |
+| **`hn`** | On-demand | None | Search | Keyless Hacker News Algolia search for stories & comments (auto-routed on `site:news.ycombinator.com`, or `--provider hn`). |
 | **`tavily`** | **OFF** | `TAVILY_API_KEY` | Search + Fetch | Auto-joins default pool once token is set (1,000 free credits/mo). |
 | **`baidu`** | **OFF** | `BAIDU_API_KEY` | Search | Baidu Qianfan v2 AI Search — auto-joins default pool once token is set (1,500 free req/mo, strong on Chinese forums & Tieba). |
 
@@ -64,8 +65,9 @@ free-web search "NVIDIA Q3 FY27 earnings"
 # Force strictly keyless providers even if tokens are configured
 free-web search "rust async traits" --provider free
 
-# Include V2EX Chinese forum search alongside general web
-free-web search "Claude Code proxy" --provider keenable,exa,v2ex
+# Inline site: auto-routes to dedicated vertical indexes (HN / V2EX) in ~0.3s
+free-web search "site:news.ycombinator.com antigravity"
+free-web search "site:v2ex.com Claude Code"
 
 # Domain & recency filters + JSON output
 free-web search "CVE advisory" --domain github.com,nvd.nist.gov --recency week -n 8 --json
