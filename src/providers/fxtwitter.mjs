@@ -62,6 +62,17 @@ export function canonicalizeXStatusUrl(rawUrl) {
 		: `https://x.com/${parsed.user}/status/${parsed.id}`;
 }
 
+export function isXDomainUrl(rawUrl) {
+	try {
+		const u = new URL(String(rawUrl || "").trim());
+		if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+		const host = u.hostname.toLowerCase();
+		return host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com");
+	} catch {
+		return false;
+	}
+}
+
 export function isXNoiseUrl(rawUrl, requestedDomains = []) {
 	try {
 		const host = new URL(String(rawUrl || "").trim()).hostname.toLowerCase();
@@ -86,6 +97,14 @@ function formatTweetBody(tweet) {
 	if (typeof tweet.replies === "number") stats.push(`${tweet.replies} replies`);
 	if (typeof tweet.views === "number") stats.push(`${tweet.views} views`);
 	if (stats.length) lines.push(stats.join(" · "));
+
+	if (tweet?.replying_to || tweet?.replying_to_status) {
+		const targetUser = tweet.replying_to ? `@${tweet.replying_to}` : "parent post";
+		const parentUrl = tweet.replying_to_status
+			? `https://x.com/${tweet.replying_to || "i/web"}/status/${tweet.replying_to_status}`
+			: "";
+		lines.push(`Replying to ${targetUser}${parentUrl ? ` (${parentUrl})` : ""}`);
+	}
 
 	const text = tweet?.raw_text?.text || tweet?.text || "";
 	if (text.trim()) {

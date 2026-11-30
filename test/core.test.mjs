@@ -6,14 +6,15 @@ import test from "node:test";
 
 import { getDefaultSearchProviders, getProviderStatuses, loadConfig } from "../src/config.mjs";
 import { decodeDdgUrl, htmlToMarkdown, isBlockedOrThinContent, parseDdgHtml } from "../src/html.mjs";
-import { normalizeUrlForDedup, parseSseOrJsonRpc } from "../src/http.mjs";
+import { decodeResponseBuffer, normalizeUrlForDedup, parseSseOrJsonRpc } from "../src/http.mjs";
 import { resolveProviderList } from "../src/index.mjs";
-import { mergeMultiHits, runProvidersWithSoftQuorum } from "../src/merge.mjs";
+import { mergeMultiHits, normalizeTitleFingerprint, runProvidersWithSoftQuorum } from "../src/merge.mjs";
 import { parseArxivAtomXml } from "../src/providers/arxiv.mjs";
 import { parseBaiduSearchResponse, searchBaidu } from "../src/providers/baidu.mjs";
-import { parseExaMcpBody } from "../src/providers/exa.mjs";
+import { filterExaByDomains, parseExaMcpBody } from "../src/providers/exa.mjs";
 import {
 	canonicalizeXStatusUrl,
+	isXDomainUrl,
 	isXNoiseUrl,
 	parseFxTwitterResponse,
 	parseXStatusUrl,
@@ -308,6 +309,8 @@ test("parseXStatusUrl and parseFxTwitterResponse handle x.com status URLs, mirro
 	assert.equal(isXNoiseUrl("https://platform.x.com/embed/Tweet.html?id=123", ["x.com"]), true);
 	assert.equal(isXNoiseUrl("https://docs.x.com/tools/llms-txt", ["x.com"]), true);
 	assert.equal(isXNoiseUrl("https://docs.x.com/tools/llms-txt", ["docs.x.com"]), false);
+	assert.equal(isXDomainUrl("https://x.com/MinakoOikawa"), true);
+	assert.equal(isXDomainUrl("https://example.com/x.com"), false);
 	assert.equal(isXNoiseUrl("https://x.com/sundarpichai/status/2127253022636130380", ["x.com"]), false);
 
 	const res = parseFxTwitterResponse(
@@ -319,6 +322,8 @@ test("parseXStatusUrl and parseFxTwitterResponse handle x.com status URLs, mirro
 				created_at: "Tue Mar 21 20:50:14 +0000 2006",
 				likes: 100,
 				retweets: 50,
+				replying_to: "kukmoon97",
+				replying_to_status: "999999999",
 				author: { name: "jack", screen_name: "jack" },
 				quote: { author: { screen_name: "alice" }, text: "hello world" },
 			},
@@ -328,6 +333,7 @@ test("parseXStatusUrl and parseFxTwitterResponse handle x.com status URLs, mirro
 	assert.equal(res.source, "fxtwitter");
 	assert.match(res.title, /@jack: just setting up my twttr/);
 	assert.match(res.content, /100 likes · 50 retweets/);
+	assert.match(res.content, /Replying to @kukmoon97 \(https:\/\/x\.com\/kukmoon97\/status\/999999999\)/);
 	assert.match(res.content, /> \*\*Quoted @alice\*\*/);
 });
 
@@ -423,4 +429,81 @@ test("parseHnResponse normalizes stories and comments with metadata", () => {
 	assert.match(hits[0].snippet, /Zero-dep & fast/);
 	assert.equal(hits[1].title, "Show HN: free-web");
 	assert.match(hits[1].snippet, /Works 'great'!/);
+});
+
+test("mergeMultiHits enforces per-host cap and title-fingerprint dedup across mirror languages", () => {
+	const hits = mergeMultiHits(
+		[
+			{
+				provider: "keenable",
+				hits: [
+					{ title: "Breaking: Kimi Engineer Leaves Role - TechFlow", url: "https://techflow.news/en-US/1", snippet: "a", publishedAt: "", sources: ["keenable"] },
+					{ title: "Breaking: Kimi Engineer Leaves Role - Deep潮", url: "https://techflow.news/ja-JP/1", snippet: "b", publishedAt: "", sources: ["keenable"] },
+					{ title: "Another Story One on Sina", url: "https://finance.sina.com.cn/a", snippet: "c", publishedAt: "", sources: ["keenable"] },
+					{ title: "Another Story Two on Sina", url: "https://3g.sina.com.cn/b", snippet: "d", publishedAt: "", sources: ["keenable"] },
+					{ title: "Another Story Three on Sina", url: "https://m.sina.com.cn/c", snippet: "e", publishedAt: "", sources: ["keenable"] },
+				],
+			},
+			{
+				provider: "parallel",
+				hits: [
+					{ title: "Independent Report on External Domain", url: "https://other.org/report", snippet: "f", publishedAt: "", sources: ["parallel"] },
+				],
+			},
+		],
+		4,
+	);
+	assert.equal(hits.filter((h) => h.url.includes("techflow.news")).length, 1);
+	assert.ok(hits.some((h) => h.url === "https://other.org/report"));
+	assert.equal(hits.filter((h) => h.url.includes("sina.com.cn")).length, 2);
+	assert.equal(
+		normalizeTitleFingerprint("Breaking: Kimi Engineer Leaves Role - TechFlow"),
+		normalizeTitleFingerprint("Breaking: Kimi Engineer Leaves Role - Deep潮"),
+	);
+});
+
+test("runProvidersWithSoftQuorum arms soft deadline when 1 succeeds, 1 fails, and 1 stalls", async () => {
+	const t0 = Date.now();
+	const res = await runProvidersWithSoftQuorum(
+		["fast", "dead", "stalled"],
+		async (name, signal) => {
+			if (name === "fast") return { provider: name, hits: [{ url: "https://a.test" }] };
+			if (name === "dead") throw new Error("429");
+			return new Promise((_, reject) => {
+				signal.addEventListener("abort", () => reject(new Error("aborted")));
+			});
+		},
+		{ hardTimeoutMs: 5000, softTotalMs: 60, softGraceMs: 40 },
+	);
+	const elapsed = Date.now() - t0;
+	assert.equal(res.fulfilled.length, 1);
+	assert.ok(elapsed < 800, `expected early soft finish when surviving pool cannot reach quorum, got ${elapsed}ms`);
+});
+
+test("filterExaByDomains drops off-domain hits instead of leaking them", () => {
+	const hits = [
+		{ title: "Off", url: "https://unrelated.org/post", snippet: "" },
+		{ title: "Mirror", url: "https://nitter.gq/jack/status/20", snippet: "" },
+	];
+	assert.deepEqual(filterExaByDomains(hits, ["github.com"]), []);
+	assert.equal(filterExaByDomains(hits, ["x.com"]).length, 1);
+});
+
+test("decodeResponseBuffer handles GBK/GB18030 and htmlToMarkdown preserves nested article and catches X/CN walls", () => {
+	const gbkBuf = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]);
+	assert.equal(decodeResponseBuffer(gbkBuf, "text/html; charset=gbk"), "中文测试");
+
+	const nestedHtml = `<html><head><title>Nested</title></head><body>
+		<article>
+			<h1>Main Article</h1>
+			<p>${"intro ".repeat(35)}</p>
+			<article><p>Embedded card</p></article>
+			<p>Trailing conclusion that must not be truncated.</p>
+		</article>
+	</body></html>`;
+	const md = htmlToMarkdown(nestedHtml, "https://news.test/1");
+	assert.match(md.content, /Trailing conclusion that must not be truncated/);
+
+	assert.equal(isBlockedOrThinContent("X", "Don't miss what's happening. Log in to X to see posts. ".repeat(6)), true);
+	assert.equal(isBlockedOrThinContent("安全验证", "请完成安全验证后继续访问页面。".repeat(12)), true);
 });

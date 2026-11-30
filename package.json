@@ -1,6 +1,6 @@
 {
   "name": "free-web",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Minimal, zero-dependency multi-source web search & page fetch CLI for humans and AI agents. Works out of the box with free keyless sources; token-based providers stay off by default.",
   "type": "module",
   "license": "MIT",

@@ -48,7 +48,13 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 		hardTimer = setTimeout(finish, hardTimeoutMs);
 
 		const maybeArmSoftDeadline = () => {
-			if (softTimer || okCount < minQuorum) return;
+			if (softTimer || okCount === 0) return;
+			const remaining = providerNames.length - settledCount;
+			// Arm once quorum is reached OR when surviving providers can no longer reach minQuorum
+			// (prevents 1 fast + 1 dead + 1 stalled source from waiting the full 14s hard timeout).
+			const quorumReached = okCount >= minQuorum;
+			const onlyOneSlowLeft = remaining <= 1 && okCount + remaining <= minQuorum;
+			if (!quorumReached && !onlyOneSlowLeft) return;
 			const elapsed = Date.now() - tStart;
 			const delay = Math.max(softGraceMs, softTotalMs - elapsed);
 			softTimer = setTimeout(finish, delay);
@@ -70,6 +76,7 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 						results[idx] = { status: "rejected", name, reason: err?.message || String(err) };
 						settledCount++;
 						if (settledCount === providerNames.length) finish();
+						else maybeArmSoftDeadline();
 					}
 				});
 		});
@@ -84,7 +91,38 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 	return { fulfilled, errors };
 }
 
-export function mergeMultiHits(sourceResults, limit) {
+function getBaseHost(rawUrl) {
+	try {
+		const host = new URL(String(rawUrl || "").trim()).hostname.toLowerCase().replace(/^www\./, "");
+		// Collapse common mobile / regional mirror subdomains (e.g. m.sina.cn, 3g.sina.com.cn, finance.sina.com.cn)
+		const parts = host.split(".");
+		if (parts.length >= 3) {
+			const tail2 = parts.slice(-2).join(".");
+			if (tail2 === "com.cn" || tail2 === "net.cn" || tail2 === "org.cn" || tail2 === "co.uk" || tail2 === "co.jp") {
+				return parts.slice(-3).join(".");
+			}
+			return tail2;
+		}
+		return host;
+	} catch {
+		return "";
+	}
+}
+
+export function normalizeTitleFingerprint(title) {
+	const raw = String(title || "").trim();
+	if (!raw) return "";
+	// Strip trailing " - Site Name" / " | Site Name" / " — Site Name" suffixes before fingerprinting
+	const head = raw.replace(/\s+(?:[-–—|_·]\s+[^-–—|_·]{1,40})$/, "").trim() || raw;
+	const norm = head
+		.toLowerCase()
+		.replace(/[\p{P}\p{S}\s]+/gu, "");
+	// Only fingerprint meaningful titles (>= 10 chars) so short generic labels don't collide
+	return norm.length >= 10 ? norm.slice(0, 64) : "";
+}
+
+export function mergeMultiHits(sourceResults, limit, options = {}) {
+	const maxPerHost = options.maxPerHost === undefined ? 2 : options.maxPerHost;
 	const byKey = new Map();
 	const orders = sourceResults.map(() => []);
 
@@ -123,7 +161,32 @@ export function mergeMultiHits(sourceResults, limit) {
 	});
 
 	const picked = [];
+	const deferred = [];
 	const seen = new Set();
+	const seenTitles = new Set();
+	const hostCounts = new Map();
+
+	const tryPick = (key, item) => {
+		if (seen.has(key)) return false;
+		seen.add(key);
+
+		const titleFp = normalizeTitleFingerprint(item.title);
+		if (titleFp && seenTitles.has(titleFp)) {
+			// Skip duplicate translated / syndicated mirror of the exact same headline
+			return false;
+		}
+
+		const host = getBaseHost(item.url);
+		if (maxPerHost > 0 && host && (hostCounts.get(host) || 0) >= maxPerHost) {
+			deferred.push({ item, titleFp });
+			return false;
+		}
+
+		if (titleFp) seenTitles.add(titleFp);
+		if (host) hostCounts.set(host, (hostCounts.get(host) || 0) + 1);
+		picked.push(item);
+		return true;
+	};
 
 	// 1. Multi-source consensus hits first (more agreeing providers, then best rank)
 	const consensus = [...byKey.entries()]
@@ -136,8 +199,7 @@ export function mergeMultiHits(sourceResults, limit) {
 
 	for (const [key, item] of consensus) {
 		if (picked.length >= limit) break;
-		seen.add(key);
-		picked.push(item);
+		tryPick(key, item);
 	}
 
 	// 2. Round-robin interleave remaining unique hits across sources
@@ -147,16 +209,23 @@ export function mergeMultiHits(sourceResults, limit) {
 		progressed = false;
 		for (let sIdx = 0; sIdx < orders.length && picked.length < limit; sIdx++) {
 			const list = orders[sIdx];
-			while (cursors[sIdx] < list.length && seen.has(list[cursors[sIdx]])) {
-				cursors[sIdx]++;
-			}
-			if (cursors[sIdx] < list.length) {
+			while (cursors[sIdx] < list.length) {
 				const key = list[cursors[sIdx]++];
-				seen.add(key);
-				picked.push(byKey.get(key));
-				progressed = true;
+				if (seen.has(key)) continue;
+				if (tryPick(key, byKey.get(key))) {
+					progressed = true;
+					break;
+				}
 			}
 		}
+	}
+
+	// 3. Backfill from per-host deferred items only if we still have fewer than `limit` hits
+	for (const { item, titleFp } of deferred) {
+		if (picked.length >= limit) break;
+		if (titleFp && seenTitles.has(titleFp)) continue;
+		if (titleFp) seenTitles.add(titleFp);
+		picked.push(item);
 	}
 
 	return picked.slice(0, limit).map(({ _rankSum, _bestRank, ...clean }) => clean);

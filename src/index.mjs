@@ -10,8 +10,14 @@ import { mergeMultiHits, runProvidersWithSoftQuorum } from "./merge.mjs";
 import { searchArxiv } from "./providers/arxiv.mjs";
 import { searchBaidu } from "./providers/baidu.mjs";
 import { searchDdg } from "./providers/ddg.mjs";
-import { searchExa } from "./providers/exa.mjs";
-import { canonicalizeXStatusUrl, fetchFxTwitter, isXNoiseUrl, parseXStatusUrl } from "./providers/fxtwitter.mjs";
+import { isExaCoolingDown, searchExa } from "./providers/exa.mjs";
+import {
+	canonicalizeXStatusUrl,
+	fetchFxTwitter,
+	isXDomainUrl,
+	isXNoiseUrl,
+	parseXStatusUrl,
+} from "./providers/fxtwitter.mjs";
 import { searchGithub } from "./providers/github.mjs";
 import { searchHn } from "./providers/hn.mjs";
 import { fetchJina } from "./providers/jina.mjs";
@@ -96,6 +102,9 @@ export async function search(query, options = {}) {
 	if (activeProviders.length > 1 && activeProviders.includes("parallel") && isParallelCoolingDown(config)) {
 		activeProviders = activeProviders.filter((p) => p !== "parallel");
 	}
+	if (activeProviders.length > 1 && activeProviders.includes("exa") && isExaCoolingDown(config)) {
+		activeProviders = activeProviders.filter((p) => p !== "exa");
+	}
 
 	const verticalRoute = isDefaultMode ? resolveVerticalRoute(domains) : { exclusive: null, extra: [] };
 	if (verticalRoute.extra.length) {
@@ -176,9 +185,11 @@ export async function search(query, options = {}) {
 			}))
 		: fulfilled;
 
-	const hits = cleanedFulfilled.length === 1
+	const singleDomainScoped = Boolean(domains && domains.length === 1) || Boolean(verticalRoute.exclusive);
+	const maxPerHost = singleDomainScoped ? 0 : 2;
+	const hits = cleanedFulfilled.length === 1 && singleDomainScoped
 		? cleanedFulfilled[0].hits.slice(0, num)
-		: mergeMultiHits(cleanedFulfilled, num);
+		: mergeMultiHits(cleanedFulfilled, num, { maxPerHost });
 
 	return {
 		query,
@@ -253,7 +264,10 @@ export async function fetchPage(url, options = {}) {
 	let chain;
 	if (mode === "auto") {
 		if (parseXStatusUrl(url)) {
-			chain = ["fxtwitter", "keenable", "parallel", "jina", "local"];
+			chain = ["fxtwitter", "keenable", "parallel", "jina"];
+		} else if (isXDomainUrl(url)) {
+			// X/Twitter non-status pages (profiles, search, etc.) always fail or login-gate on local fetch.
+			chain = ["keenable", "parallel", "jina"];
 		} else {
 			chain = objective
 				? ["keenable", "parallel", "local", "jina"]

@@ -63,6 +63,26 @@ function extractTitle(html, fallbackUrl) {
 	return fallbackUrl;
 }
 
+function extractBalancedTagBlocks(html, tag) {
+	const tokenRe = new RegExp(`<(\\/?)${tag}(?:\\s[^>]*)?>`, "gi");
+	const blocks = [];
+	const stack = [];
+	let m;
+	while ((m = tokenRe.exec(html)) !== null) {
+		const isClose = m[1] === "/";
+		if (!isClose) {
+			stack.push(m.index + m[0].length);
+		} else if (stack.length > 0) {
+			const innerStart = stack.pop();
+			// Capture outermost balanced blocks (stack.length === 0) so nested <article> cards don't truncate the outer article.
+			if (stack.length === 0) {
+				blocks.push(html.slice(innerStart, m.index));
+			}
+		}
+	}
+	return blocks;
+}
+
 function pickPrimaryContainer(html) {
 	const bodyMatch = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
 	const body = bodyMatch ? bodyMatch[1] : html;
@@ -74,12 +94,10 @@ function pickPrimaryContainer(html) {
 
 	const candidates = [];
 	for (const tag of ["article", "main"]) {
-		const re = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, "gi");
-		let m;
-		while ((m = re.exec(cleaned)) !== null) {
-			const textLen = stripTags(m[1]).length;
+		for (const inner of extractBalancedTagBlocks(cleaned, tag)) {
+			const textLen = stripTags(inner).length;
 			if (textLen >= 200) {
-				candidates.push({ html: m[1], textLen });
+				candidates.push({ html: inner, textLen });
 			}
 		}
 	}
@@ -164,12 +182,15 @@ export function isBlockedOrThinContent(title, content) {
 	const c = String(content || "").trim();
 	if (c.length < 120) return true;
 	if (
-		/just a moment|attention required|access denied|verify you are human|checking your browser|enable javascript/i.test(t) &&
-		c.length < 1200
+		/just a moment|attention required|access denied|verify you are human|checking your browser|enable javascript|安全验证|访问受限|人机验证/i.test(t) &&
+		c.length < 1500
 	) {
 		return true;
 	}
-	if (/performing security verification|cloudflare ray id|please enable javascript and cookies/i.test(c) && c.length < 1500) {
+	if (
+		/performing security verification|cloudflare ray id|please enable javascript and cookies|javascript is not available|log in to x|sign in to x|don't miss what's happening|请完成安全验证|拖动滑块|环境异常|访问过于频繁|请开启\s*javascript/i.test(c) &&
+		c.length < 2000
+	) {
 		return true;
 	}
 	return false;

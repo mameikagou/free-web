@@ -16,6 +16,29 @@ export function assertHttpUrl(rawUrl) {
 	return parsed.href;
 }
 
+export function decodeResponseBuffer(buf, contentType = "") {
+	const headerCharset = String(contentType || "").match(/charset\s*=\s*["']?([a-zA-Z0-9._-]+)/i)?.[1];
+	let charset = headerCharset ? headerCharset.trim().toLowerCase() : "";
+
+	if (!charset && buf.byteLength > 0) {
+		const headAscii = buf.subarray(0, Math.min(buf.byteLength, 4096)).toString("latin1");
+		const metaCharset =
+			headAscii.match(/<meta[^>]+charset\s*=\s*["']?\s*([a-zA-Z0-9._-]+)/i)?.[1] ||
+			headAscii.match(/<meta[^>]+content\s*=\s*["'][^"']*charset\s*=\s*([a-zA-Z0-9._-]+)/i)?.[1];
+		if (metaCharset) charset = metaCharset.trim().toLowerCase();
+	}
+
+	if (charset && charset !== "utf-8" && charset !== "utf8") {
+		const normalized = charset === "gb2312" || charset === "gbk" ? "gb18030" : charset;
+		try {
+			return new TextDecoder(normalized, { fatal: false }).decode(buf);
+		} catch {
+			// Fall back to UTF-8 if label is unrecognized
+		}
+	}
+	return buf.toString("utf8");
+}
+
 export async function readBodyLimited(response, maxBytes = DEFAULT_MAX_BYTES) {
 	if (!response.body) return "";
 	const reader = response.body.getReader();
@@ -39,7 +62,8 @@ export async function readBodyLimited(response, maxBytes = DEFAULT_MAX_BYTES) {
 		reader.releaseLock();
 	}
 
-	return Buffer.concat(chunks).toString("utf8");
+	const contentType = response.headers?.get?.("content-type") || "";
+	return decodeResponseBuffer(Buffer.concat(chunks), contentType);
 }
 
 export async function fetchText(url, options = {}) {

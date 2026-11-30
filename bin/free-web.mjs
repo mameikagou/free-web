@@ -66,7 +66,7 @@ Zero-config defaults:
   Search: keenable + parallel + exa (ddg fallback; v2ex/hn/github/arxiv/wiki auto-routed on site:).
   Fetch:  local -> keenable -> parallel -> jina (x.com/twitter.com auto-routed to fxtwitter).
   Optional token / self-hosted providers stay OFF until configured via env or ${getConfigPath()}:
-    TAVILY_API_KEY / BAIDU_API_KEY / SEARXNG_ENDPOINT / KEENABLE_API_KEY / PARALLEL_API_KEY / JINA_API_KEY / GITHUB_TOKEN`);
+    TAVILY_API_KEY / BAIDU_API_KEY / SEARXNG_ENDPOINT / KEENABLE_API_KEY / PARALLEL_API_KEY / EXA_API_KEY / JINA_API_KEY / GITHUB_TOKEN`);
 }
 
 const VALUE_FLAGS = new Set([
