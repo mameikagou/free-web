@@ -9,11 +9,17 @@ import { decodeDdgUrl, htmlToMarkdown, isBlockedOrThinContent, parseDdgHtml } fr
 import { normalizeUrlForDedup, parseSseOrJsonRpc } from "../src/http.mjs";
 import { resolveProviderList } from "../src/index.mjs";
 import { mergeMultiHits, runProvidersWithSoftQuorum } from "../src/merge.mjs";
+import { parseArxivAtomXml } from "../src/providers/arxiv.mjs";
 import { parseBaiduSearchResponse, searchBaidu } from "../src/providers/baidu.mjs";
 import { parseExaMcpBody } from "../src/providers/exa.mjs";
+import { parseFxTwitterResponse, parseXStatusUrl } from "../src/providers/fxtwitter.mjs";
+import { parseGithubIssuesResponse, parseGithubReposResponse } from "../src/providers/github.mjs";
 import { parseHnResponse } from "../src/providers/hn.mjs";
+import { parseJinaReaderBody } from "../src/providers/jina.mjs";
+import { parseSearxngResponse, searchSearxng } from "../src/providers/searxng.mjs";
 import { parseSov2exResponse } from "../src/providers/sov2ex.mjs";
 import { parseTavilySearchResponse, searchTavily } from "../src/providers/tavily.mjs";
+import { parseWikipediaResponse } from "../src/providers/wikipedia.mjs";
 import { parseSearchQuery, resolveVerticalRoute } from "../src/query.mjs";
 
 test("token-based providers stay off by default and auto-enable when keys exist", () => {
@@ -72,14 +78,20 @@ test("resolveProviderList supports presets, aliases, and rejects invalid names",
 	assert.deepEqual(resolveProviderList("auto", emptyCfg), ["keenable", "parallel", "exa"]);
 	assert.deepEqual(resolveProviderList("free", emptyCfg), ["keenable", "parallel", "exa"]);
 	assert.deepEqual(resolveProviderList("dual", emptyCfg), ["keenable", "parallel"]);
-	assert.deepEqual(resolveProviderList("kn,pl,sov2ex,hackernews,tvly,qianfan", emptyCfg), [
+	assert.deepEqual(resolveProviderList("kn,pl,sov2ex,hackernews,gh,arxiv,wiki,tvly,qianfan,sxng", emptyCfg), [
 		"keenable",
 		"parallel",
 		"v2ex",
 		"hn",
+		"github",
+		"arxiv",
+		"wikipedia",
 		"tavily",
 		"baidu",
+		"searxng",
 	]);
+	assert.equal(resolveProviderList("jina", emptyCfg), null);
+	assert.equal(resolveProviderList("fxtwitter", emptyCfg), null);
 	assert.equal(resolveProviderList("nonexistent", emptyCfg), null);
 });
 
@@ -258,14 +270,106 @@ test("parseSearchQuery extracts inline site: directives and merges with explicit
 	assert.deepEqual(p3.domains, ["news.ycombinator.com"]);
 });
 
-test("resolveVerticalRoute routes exclusive v2ex/hn domains and enriches mixed lists", () => {
+test("resolveVerticalRoute routes exclusive vertical domains and enriches mixed lists", () => {
 	assert.deepEqual(resolveVerticalRoute(["news.ycombinator.com"]), { exclusive: "hn", extra: [] });
 	assert.deepEqual(resolveVerticalRoute(["v2ex.com"]), { exclusive: "v2ex", extra: [] });
-	assert.deepEqual(resolveVerticalRoute(["news.ycombinator.com", "github.com"]), {
+	assert.deepEqual(resolveVerticalRoute(["github.com"]), { exclusive: "github", extra: [] });
+	assert.deepEqual(resolveVerticalRoute(["arxiv.org"]), { exclusive: "arxiv", extra: [] });
+	assert.deepEqual(resolveVerticalRoute(["zh.wikipedia.org"]), { exclusive: "wikipedia", extra: [] });
+	assert.deepEqual(resolveVerticalRoute(["news.ycombinator.com", "example.com"]), {
 		exclusive: null,
 		extra: ["hn"],
 	});
-	assert.deepEqual(resolveVerticalRoute(["github.com"]), { exclusive: null, extra: [] });
+	assert.deepEqual(resolveVerticalRoute(["example.com"]), { exclusive: null, extra: [] });
+});
+
+test("parseXStatusUrl and parseFxTwitterResponse handle x.com status URLs and quoted tweets", () => {
+	assert.deepEqual(parseXStatusUrl("https://x.com/jack/status/20?s=20"), { user: "jack", id: "20" });
+	assert.deepEqual(parseXStatusUrl("https://mobile.twitter.com/i/web/status/12345"), { user: "i", id: "12345" });
+	assert.equal(parseXStatusUrl("https://x.com/jack"), null);
+
+	const res = parseFxTwitterResponse(
+		{
+			tweet: {
+				id: "20",
+				url: "https://x.com/jack/status/20",
+				text: "just setting up my twttr",
+				created_at: "Tue Mar 21 20:50:14 +0000 2006",
+				likes: 100,
+				retweets: 50,
+				author: { name: "jack", screen_name: "jack" },
+				quote: { author: { screen_name: "alice" }, text: "hello world" },
+			},
+		},
+		"https://x.com/jack/status/20",
+	);
+	assert.equal(res.source, "fxtwitter");
+	assert.match(res.title, /@jack: just setting up my twttr/);
+	assert.match(res.content, /100 likes · 50 retweets/);
+	assert.match(res.content, /> \*\*Quoted @alice\*\*/);
+});
+
+test("parseJinaReaderBody extracts title, URL source, and markdown body", () => {
+	const raw = "Title: Spec Guide\nURL Source: https://example.com/spec\n\nMarkdown Content:\n# Spec\n" + "detail ".repeat(30);
+	const res = parseJinaReaderBody(raw, "https://example.com/spec");
+	assert.equal(res.source, "jina");
+	assert.equal(res.title, "Spec Guide");
+	assert.match(res.content, /# Spec/);
+});
+
+test("parseGithub, parseArxiv, parseWikipedia, and SearXNG normalize fields cleanly", async () => {
+	const repos = parseGithubReposResponse({
+		items: [
+			{
+				full_name: "mameikagou/free-web",
+				html_url: "https://github.com/mameikagou/free-web",
+				stargazers_count: 99,
+				language: "JavaScript",
+				description: "Zero-dep search CLI",
+				pushed_at: "2026-11-30T12:00:00Z",
+			},
+		],
+	});
+	assert.equal(repos[0].title, "mameikagou/free-web");
+	assert.match(repos[0].snippet, /★99 · JavaScript/);
+
+	const issues = parseGithubIssuesResponse({
+		items: [
+			{
+				number: 42,
+				title: "Add HN provider",
+				html_url: "https://github.com/mameikagou/free-web/pull/42",
+				repository_url: "https://api.github.com/repos/mameikagou/free-web",
+				state: "open",
+				comments: 3,
+				pull_request: {},
+				body: "Adds Algolia HN search",
+				updated_at: "2026-11-30T13:00:00Z",
+			},
+		],
+	});
+	assert.equal(issues[0].title, "mameikagou/free-web#42: Add HN provider");
+	assert.match(issues[0].snippet, /\[PR · open · mameikagou\/free-web · 3 comments\]/);
+
+	const papers = parseArxivAtomXml(
+		`<feed><entry><id>http://arxiv.org/abs/2601.00001v1</id><title>Fast &amp; Free</title><summary>A paper.</summary><published>2026-01-02T00:00:00Z</published><author><name>Alice</name></author></entry></feed>`,
+	);
+	assert.equal(papers[0].url, "https://arxiv.org/abs/2601.00001v1");
+	assert.equal(papers[0].title, "Fast & Free");
+	assert.match(papers[0].snippet, /arXiv:2601\.00001v1 · Alice · PDF: https:\/\/arxiv\.org\/pdf\/2601\.00001v1/);
+
+	const wiki = parseWikipediaResponse(
+		{ query: { search: [{ title: "Node.js", snippet: "<span class=\"searchmatch\">Node.js</span> runtime", timestamp: "2026-11-10T00:00:00Z" }] } },
+		"en",
+	);
+	assert.equal(wiki[0].url, "https://en.wikipedia.org/wiki/Node.js");
+	assert.equal(wiki[0].snippet, "Node.js runtime");
+
+	const sx = parseSearxngResponse({
+		results: [{ title: "SX", url: "https://sx.test/a", content: "Body", publishedDate: "2026-11-28" }],
+	});
+	assert.deepEqual(sx, [{ title: "SX", url: "https://sx.test/a", snippet: "Body", publishedAt: "2026-11-28", sources: ["searxng"] }]);
+	await assert.rejects(() => searchSearxng("test", { config: { searxng: { endpoint: "" } } }), /SEARXNG_ENDPOINT/);
 });
 
 test("parseHnResponse normalizes stories and comments with metadata", () => {

@@ -11,6 +11,9 @@ const SITE_TOKEN_RE = /(?:^|\s)site:([^\s)"']+)/gi;
 const VERTICAL_ROUTES = [
 	{ domain: "v2ex.com", provider: "v2ex" },
 	{ domain: "news.ycombinator.com", provider: "hn" },
+	{ domain: "github.com", provider: "github" },
+	{ domain: "arxiv.org", provider: "arxiv" },
+	{ domain: "wikipedia.org", provider: "wikipedia" },
 ];
 
 export function normalizeHost(raw) {

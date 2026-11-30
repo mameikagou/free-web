@@ -7,20 +7,27 @@ import {
 import { htmlToMarkdown, isBlockedOrThinContent } from "./html.mjs";
 import { assertHttpUrl, fetchText, USER_AGENT } from "./http.mjs";
 import { mergeMultiHits, runProvidersWithSoftQuorum } from "./merge.mjs";
+import { searchArxiv } from "./providers/arxiv.mjs";
 import { searchBaidu } from "./providers/baidu.mjs";
 import { searchDdg } from "./providers/ddg.mjs";
 import { searchExa } from "./providers/exa.mjs";
+import { fetchFxTwitter, parseXStatusUrl } from "./providers/fxtwitter.mjs";
+import { searchGithub } from "./providers/github.mjs";
 import { searchHn } from "./providers/hn.mjs";
+import { fetchJina } from "./providers/jina.mjs";
 import { fetchKeenable, searchKeenable } from "./providers/keenable.mjs";
 import { fetchParallel, isParallelCoolingDown, searchParallel } from "./providers/parallel.mjs";
+import { searchSearxng } from "./providers/searxng.mjs";
 import { searchSov2ex } from "./providers/sov2ex.mjs";
 import { fetchTavily, searchTavily } from "./providers/tavily.mjs";
+import { searchWikipedia } from "./providers/wikipedia.mjs";
 import { parseSearchQuery, resolveVerticalRoute } from "./query.mjs";
 
-const ALIAS_MAP = new Map();
+const SEARCH_ALIAS_MAP = new Map();
 for (const p of PROVIDER_CATALOG) {
-	ALIAS_MAP.set(p.id, p.id);
-	for (const alias of p.aliases) ALIAS_MAP.set(alias, p.id);
+	if (!p.supportsSearch) continue;
+	SEARCH_ALIAS_MAP.set(p.id, p.id);
+	for (const alias of p.aliases) SEARCH_ALIAS_MAP.set(alias, p.id);
 }
 
 const SEARCH_RUNNERS = {
@@ -30,9 +37,15 @@ const SEARCH_RUNNERS = {
 	ddg: searchDdg,
 	v2ex: searchSov2ex,
 	hn: searchHn,
+	github: searchGithub,
+	arxiv: searchArxiv,
+	wikipedia: searchWikipedia,
 	tavily: searchTavily,
 	baidu: searchBaidu,
+	searxng: searchSearxng,
 };
+
+const VERTICAL_PROVIDERS = new Set(["v2ex", "hn", "github", "arxiv", "wikipedia"]);
 
 export function resolveProviderList(rawProvider, config = loadConfig()) {
 	const key = String(rawProvider || "auto").trim().toLowerCase();
@@ -51,7 +64,7 @@ export function resolveProviderList(rawProvider, config = loadConfig()) {
 
 	const resolved = [];
 	for (const part of parts) {
-		const mapped = ALIAS_MAP.get(part);
+		const mapped = SEARCH_ALIAS_MAP.get(part);
 		if (!mapped) return null;
 		if (!resolved.includes(mapped)) resolved.push(mapped);
 	}
@@ -64,7 +77,7 @@ export async function search(query, options = {}) {
 	const providerList = resolveProviderList(rawProvider, config);
 	if (!providerList) {
 		throw new Error(
-			`Unsupported provider "${options.provider}". Use auto, free, dual, keenable, parallel, exa, v2ex, hn, ddg, tavily, baidu, or a comma list.`,
+			`Unsupported provider "${options.provider}". Use auto, free, dual, keenable, parallel, exa, v2ex, hn, github, arxiv, wiki, ddg, tavily, baidu, searxng, or a comma list.`,
 		);
 	}
 
@@ -97,16 +110,16 @@ export async function search(query, options = {}) {
 			: Math.max(4, Math.min(10, Math.ceil(num * 0.6) + 1));
 
 		const runner = (name, signal) => {
-			const providerQuery =
-				name === "hn" || name === "v2ex"
-					? cleanQuery
-					: cleanQuery || parsedQuery.rawQuery;
+			const providerQuery = VERTICAL_PROVIDERS.has(name)
+				? cleanQuery
+				: cleanQuery || parsedQuery.rawQuery;
 			return SEARCH_RUNNERS[name](providerQuery, {
 				config,
 				num: perSource,
 				domains,
 				recency,
 				maxSnippet,
+				rawQuery: parsedQuery.rawQuery,
 				signal,
 			});
 		};
@@ -116,7 +129,7 @@ export async function search(query, options = {}) {
 	let fulfilled = [];
 	let errors = [];
 
-	// Fast-path exclusive vertical (e.g. site:news.ycombinator.com -> hn, site:v2ex.com -> v2ex).
+	// Fast-path exclusive vertical (e.g. site:news.ycombinator.com -> hn, site:github.com -> github).
 	// Falls back to the general pool automatically if the vertical fails or returns 0 hits.
 	if (verticalRoute.exclusive) {
 		const verticalRes = await runForPool([verticalRoute.exclusive]);
@@ -194,6 +207,21 @@ async function fetchLocalPage(url, { raw = false, timeoutMs = 10000 } = {}) {
 	return { title, finalUrl, content, source: "local" };
 }
 
+const FETCH_MODE_ALIASES = {
+	auto: "auto",
+	local: "local",
+	fxtwitter: "fxtwitter",
+	x: "fxtwitter",
+	twitter: "fxtwitter",
+	keenable: "keenable",
+	kn: "keenable",
+	parallel: "parallel",
+	pl: "parallel",
+	jina: "jina",
+	tavily: "tavily",
+	tvly: "tavily",
+};
+
 export async function fetchPage(url, options = {}) {
 	const config = options.config || loadConfig();
 	const maxChars = Math.max(500, Math.min(40000, Number(options.maxChars) || 12000));
@@ -202,15 +230,23 @@ export async function fetchPage(url, options = {}) {
 		? "local"
 		: String(options.provider || "auto").trim().toLowerCase();
 
-	const mode = rawMode === "kn" ? "keenable" : rawMode === "pl" ? "parallel" : rawMode === "tvly" ? "tavily" : rawMode;
-	if (!["auto", "local", "keenable", "parallel", "tavily"].includes(mode)) {
-		throw new Error(`Unsupported fetch provider "${options.provider}". Use auto, local, keenable, parallel, or tavily.`);
+	const mode = FETCH_MODE_ALIASES[rawMode];
+	if (!mode) {
+		throw new Error(
+			`Unsupported fetch provider "${options.provider}". Use auto, local, fxtwitter, keenable, parallel, jina, or tavily.`,
+		);
 	}
 
 	let chain;
 	if (mode === "auto") {
-		chain = objective ? ["keenable", "parallel", "local"] : ["local", "keenable", "parallel"];
-		if (config.keys.tavily) chain.push("tavily");
+		if (parseXStatusUrl(url)) {
+			chain = ["fxtwitter", "keenable", "parallel", "jina", "local"];
+		} else {
+			chain = objective
+				? ["keenable", "parallel", "local", "jina"]
+				: ["local", "keenable", "parallel", "jina"];
+		}
+		if (config.keys?.tavily) chain.push("tavily");
 		if (isParallelCoolingDown(config)) {
 			chain = chain.filter((step) => step !== "parallel");
 		}
@@ -227,10 +263,14 @@ export async function fetchPage(url, options = {}) {
 					raw: Boolean(options.raw),
 					timeoutMs: mode === "auto" ? 8000 : 15000,
 				});
+			} else if (step === "fxtwitter") {
+				res = await fetchFxTwitter(url);
 			} else if (step === "keenable") {
 				res = await fetchKeenable(url, { config, maxChars, objective });
 			} else if (step === "parallel") {
 				res = await fetchParallel(url, { config, objective });
+			} else if (step === "jina") {
+				res = await fetchJina(url, { config });
 			} else if (step === "tavily") {
 				res = await fetchTavily(url, { config });
 			}

@@ -45,8 +45,14 @@ node free-web/bin/free-web.mjs search "TypeScript 5.8 release notes"
 | **`ddg`** | Fallback | None | Search | DuckDuckGo HTML fallback — only invoked automatically if all primary sources fail, or via `--provider ddg`. |
 | **`v2ex`** | On-demand | None | Search | Keyless SOV2EX search for V2EX topics & reply highlights (auto-routed on `site:v2ex.com` / `--domain v2ex.com`, or `--provider v2ex`). |
 | **`hn`** | On-demand | None | Search | Keyless Hacker News Algolia search for stories & comments (auto-routed on `site:news.ycombinator.com`, or `--provider hn`). |
+| **`github`** | On-demand | None | Search | Keyless GitHub repo & issue/PR search (auto-routed on `site:github.com` & `site:github.com/owner/repo`; optional `GITHUB_TOKEN` lifts 10 -> 30 req/min). |
+| **`arxiv`** | On-demand | None | Search | Keyless arXiv paper search with authors & PDF links (auto-routed on `site:arxiv.org`, or `--provider arxiv`). |
+| **`wikipedia`** | On-demand | None | Search | Keyless Wikipedia search with auto EN/ZH detection (auto-routed on `site:wikipedia.org`, or `--provider wiki`). |
+| **`fxtwitter`** | Auto-fetch | None | Fetch | Keyless X/Twitter post reader (auto-used by `fetch` on `x.com` / `twitter.com` status URLs). |
+| **`jina`** | Fetch fallback | None | Fetch | Keyless `r.jina.ai` Markdown reader fallback in the `fetch` chain (optional `JINA_API_KEY` lifts 20 RPM cap). |
 | **`tavily`** | **OFF** | `TAVILY_API_KEY` | Search + Fetch | Auto-joins default pool once token is set (1,000 free credits/mo). |
 | **`baidu`** | **OFF** | `BAIDU_API_KEY` | Search | Baidu Qianfan v2 AI Search — auto-joins default pool once token is set (1,500 free req/mo, strong on Chinese forums & Tieba). |
+| **`searxng`** | **OFF** | `SEARXNG_ENDPOINT` | Search | Self-hosted SearXNG JSON API — auto-joins default pool once endpoint is configured (optional Bearer or Basic auth). |
 
 Check what is currently active on your machine:
 

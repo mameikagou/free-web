@@ -45,8 +45,14 @@ node free-web/bin/free-web.mjs search "TypeScript 5.8 更新内容"
 | **`ddg`** | 兜底回退 | 免 Key | 搜索 | DuckDuckGo HTML，仅在主渠道全挂时自动兜底，或手动 `--provider ddg` |
 | **`v2ex`** | 按需 / 自动路由 | 免 Key | 搜索 | SOV2EX 站内引擎，支持正文 + 评论高亮（`site:v2ex.com` / `--domain v2ex.com` 自动直达，或 `--provider v2ex`） |
 | **`hn`** | 按需 / 自动路由 | 免 Key | 搜索 | Hacker News Algolia 公开索引，覆盖全部帖子与评论（`site:news.ycombinator.com` 自动直达，或 `--provider hn`） |
+| **`github`** | 按需 / 自动路由 | 免 Key | 搜索 | GitHub 官方仓库 + Issue/PR 搜索（`site:github.com` / `site:github.com/owner/repo` 自动直达；配 `GITHUB_TOKEN` 可升至 30 次/分） |
+| **`arxiv`** | 按需 / 自动路由 | 免 Key | 搜索 | arXiv 论文检索，返回作者、摘要与 PDF 链接（`site:arxiv.org` 自动直达，或 `--provider arxiv`） |
+| **`wikipedia`** | 按需 / 自动路由 | 免 Key | 搜索 | 中英文维基百科检索，自动识别语种（`site:wikipedia.org` 自动直达，或 `--provider wiki`） |
+| **`fxtwitter`** | 自动抓正文 | 免 Key | 抓正文 | 遇到 `x.com` / `twitter.com` 推文链接自动直读正文、引用推文与媒体，绕开登录墙 |
+| **`jina`** | 抓正文兜底 | 免 Key | 抓正文 | `r.jina.ai` 无头渲染转 Markdown，接在 `fetch` 兜底链末尾（配 `JINA_API_KEY` 解除 20 RPM 限制） |
 | **`tavily`** | **默认关闭** | `TAVILY_API_KEY` | 搜索 + 抓正文 | 配了 Key 自动加入默认池（免费额度 1,000 次/月，中文论坛补漏好用） |
 | **`baidu`** | **默认关闭** | `BAIDU_API_KEY` | 搜索 | 百度千帆 v2 AI 搜索，配了 Key 自动加入默认池（免费 1,500 次/月，贴吧/中文老论坛全） |
+| **`searxng`** | **默认关闭** | `SEARXNG_ENDPOINT` | 搜索 | 自托管 SearXNG JSON 接口，配了实例地址自动加入默认池（支持 Bearer / Basic 鉴权） |
 
 随时查看本机当前哪些源开启、哪些关闭：
 

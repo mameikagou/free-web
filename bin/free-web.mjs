@@ -46,10 +46,10 @@ Usage:
 
 Search options:
   -n, --num <1-20>          Max results (default: 10 for 3+ sources, 8 for 2, 5 for 1)
-  --provider <spec>         auto (default: keyless + any configured token providers)
+  --provider <spec>         auto (default: keyless + any configured token/self-hosted providers)
                             free (keenable+parallel+exa, strictly keyless)
                             dual (keenable+parallel)
-                            or any comma list: keenable,parallel,exa,v2ex,hn,ddg,tavily,baidu
+                            or any comma list: keenable,parallel,exa,v2ex,hn,github,arxiv,wiki,ddg,tavily,baidu,searxng
   --domain <d1,d2>          Restrict to specific domain(s) (inline site: also supported)
   --recency <window>        day | week | month | year
   --max-snippet <chars>     Max snippet length per result (default: 600)
@@ -57,16 +57,16 @@ Search options:
 
 Fetch options:
   --max-chars <chars>       Max output characters (default: 12000)
-  --provider <mode>         auto (default) | local | keenable | parallel | tavily
+  --provider <mode>         auto (default) | local | fxtwitter | keenable | parallel | jina | tavily
   --objective <goal>        Extract only sections relevant to your goal
   --raw                     Local fetch without HTML-to-Markdown cleanup
   --json                    Output machine-readable JSON
 
 Zero-config defaults:
-  Works out of the box with keenable + parallel + exa (ddg fallback; v2ex/hn auto-routed on site:).
-  Token-based providers (tavily, baidu) stay OFF until you set their env var or config file:
-    TAVILY_API_KEY / BAIDU_API_KEY / KEENABLE_API_KEY / PARALLEL_API_KEY
-    or ${getConfigPath()}`);
+  Search: keenable + parallel + exa (ddg fallback; v2ex/hn/github/arxiv/wiki auto-routed on site:).
+  Fetch:  local -> keenable -> parallel -> jina (x.com/twitter.com auto-routed to fxtwitter).
+  Optional token / self-hosted providers stay OFF until configured via env or ${getConfigPath()}:
+    TAVILY_API_KEY / BAIDU_API_KEY / SEARXNG_ENDPOINT / KEENABLE_API_KEY / PARALLEL_API_KEY / JINA_API_KEY / GITHUB_TOKEN`);
 }
 
 const VALUE_FLAGS = new Set([

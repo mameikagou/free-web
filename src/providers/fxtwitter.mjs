@@ -1,0 +1,127 @@
+import { assertHttpUrl, fetchText } from "../http.mjs";
+
+const X_HOSTS = new Set([
+	"x.com",
+	"www.x.com",
+	"mobile.x.com",
+	"twitter.com",
+	"www.twitter.com",
+	"mobile.twitter.com",
+	"fxtwitter.com",
+	"vxtwitter.com",
+]);
+
+export function parseXStatusUrl(rawUrl) {
+	try {
+		const u = new URL(String(rawUrl || "").trim());
+		if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+		const host = u.hostname.toLowerCase();
+		if (!X_HOSTS.has(host)) return null;
+
+		// Match /<handle>/status/<id> or /i/web/status/<id>
+		const parts = u.pathname.split("/").filter(Boolean);
+		if (parts.length >= 3 && parts[1] === "status" && /^\d{1,25}$/.test(parts[2])) {
+			return { user: parts[0], id: parts[2] };
+		}
+		if (parts.length >= 4 && parts[0] === "i" && parts[1] === "web" && parts[2] === "status" && /^\d{1,25}$/.test(parts[3])) {
+			return { user: "i", id: parts[3] };
+		}
+		return null;
+	} catch {
+		return null;
+	}
+}
+
+function formatTweetBody(tweet) {
+	const lines = [];
+	const authorName = tweet?.author?.name || "";
+	const handle = tweet?.author?.screen_name ? `@${tweet.author.screen_name}` : "";
+	const header = [authorName, handle].filter(Boolean).join(" ");
+	if (header) lines.push(`**${header}**${tweet.created_at ? ` · ${tweet.created_at}` : ""}`);
+
+	const stats = [];
+	if (typeof tweet.likes === "number") stats.push(`${tweet.likes} likes`);
+	if (typeof tweet.retweets === "number") stats.push(`${tweet.retweets} retweets`);
+	if (typeof tweet.replies === "number") stats.push(`${tweet.replies} replies`);
+	if (typeof tweet.views === "number") stats.push(`${tweet.views} views`);
+	if (stats.length) lines.push(stats.join(" · "));
+
+	const text = tweet?.raw_text?.text || tweet?.text || "";
+	if (text.trim()) {
+		lines.push("", text.trim());
+	}
+
+	if (tweet?.article?.title || tweet?.article?.preview_text) {
+		lines.push("", `## ${tweet.article.title || "X Article"}`);
+		const articleBlocks = tweet.article?.content?.blocks;
+		if (Array.isArray(articleBlocks) && articleBlocks.length) {
+			lines.push(articleBlocks.map((b) => b?.text || "").filter(Boolean).join("\n\n"));
+		} else if (tweet.article.preview_text) {
+			lines.push(tweet.article.preview_text);
+		}
+	}
+
+	const photos = tweet?.media?.photos || [];
+	const videos = tweet?.media?.videos || [];
+	if (photos.length || videos.length) {
+		lines.push("", "### Media");
+		for (const p of photos) {
+			if (p?.url) lines.push(`- Image: ${p.url}${p.altText ? ` (${p.altText})` : ""}`);
+		}
+		for (const v of videos) {
+			if (v?.url) lines.push(`- Video: ${v.url}`);
+		}
+	}
+
+	if (tweet?.quote) {
+		const qAuthor = tweet.quote?.author?.screen_name ? `@${tweet.quote.author.screen_name}` : "Quoted post";
+		const qText = (tweet.quote?.raw_text?.text || tweet.quote?.text || "").trim();
+		const qUrl = tweet.quote?.url || "";
+		lines.push("", `> **Quoted ${qAuthor}**${qUrl ? ` (${qUrl})` : ""}`);
+		if (qText) {
+			for (const l of qText.split("\n")) lines.push(`> ${l}`);
+		}
+	}
+
+	return lines.join("\n").trim();
+}
+
+export function parseFxTwitterResponse(parsed, fallbackUrl) {
+	const tweet = parsed?.tweet;
+	if (!tweet) {
+		throw new Error(parsed?.message || "Tweet not found");
+	}
+	const handle = tweet.author?.screen_name ? `@${tweet.author.screen_name}` : "X post";
+	const preview = String(tweet.raw_text?.text || tweet.text || "").replace(/\s+/g, " ").trim().slice(0, 72);
+	const title = preview ? `${handle}: ${preview}` : `${handle} status ${tweet.id || ""}`.trim();
+	const content = formatTweetBody(tweet);
+	if (!content) throw new Error("empty tweet content");
+	return {
+		title,
+		finalUrl: String(tweet.url || fallbackUrl).trim(),
+		content,
+		source: "fxtwitter",
+	};
+}
+
+export async function fetchFxTwitter(url, opts = {}) {
+	const href = assertHttpUrl(url);
+	const parsedUrl = parseXStatusUrl(href);
+	if (!parsedUrl) {
+		throw new Error("not an x.com/twitter.com status URL");
+	}
+	const apiUrl = `https://api.fxtwitter.com/${encodeURIComponent(parsedUrl.user)}/status/${parsedUrl.id}`;
+	const { response, body } = await fetchText(apiUrl, {
+		method: "GET",
+		headers: {
+			accept: "application/json",
+			"user-agent": "free-web/0.1",
+		},
+		timeoutMs: 10000,
+		signal: opts.signal,
+	});
+	if (!response.ok) {
+		throw new Error(`HTTP ${response.status}: ${body.slice(0, 160)}`);
+	}
+	return parseFxTwitterResponse(JSON.parse(body), href);
+}
