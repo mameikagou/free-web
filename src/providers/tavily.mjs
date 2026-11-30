@@ -5,7 +5,9 @@ const TAVILY_ORIGIN = "https://api.tavily.com";
 function requireTavilyKey(config) {
 	const key = config?.keys?.tavily;
 	if (!key) {
-		throw new Error("tavily is off by default (set TAVILY_API_KEY or tavilyApiKey in ~/.config/free-web/config.json)");
+		throw new Error(
+			"tavily is off by default (get a free key at https://app.tavily.com/home and set TAVILY_API_KEY or tavilyApiKey in ~/.config/free-web/config.json)",
+		);
 	}
 	return key;
 }

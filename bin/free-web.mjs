@@ -225,6 +225,14 @@ function cmdProviders(argv) {
 			`${r.id.padEnd(9)}  ${r.status.padEnd(19)}  ${(r.inDefaultPool ? "yes" : "no").padEnd(7)}  ${caps.padEnd(13)}  ${r.envVar || "-"}`,
 		);
 	}
+
+	const upgradeable = rows.filter((r) => r.signupUrl && !r.status.includes("keyed") && !r.status.includes("configured"));
+	if (upgradeable.length) {
+		console.log("\nOptional free-tier API keys (set env var or add to config file):");
+		for (const r of upgradeable) {
+			console.log(`  - ${r.id.padEnd(8)} ${r.envVar.padEnd(17)} ${r.signupUrl}  (${r.freeQuota})`);
+		}
+	}
 }
 
 try {

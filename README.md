@@ -83,7 +83,18 @@ free-web fetch "https://docs.example.com/api" --objective "rate limits and auth 
 
 ### Optional Configuration (Tokens)
 
-Leave everything unconfigured for pure keyless mode. Whenever you want to enable optional free-tier providers or lift keyless rate limits, either export env vars:
+Leave everything unconfigured for pure keyless mode. Whenever you want to enable optional free-tier providers or lift keyless rate limits, grab free keys from any of the consoles below:
+
+| Provider | Free Tier | Best For | Signup Page | Env Var / `config.json` Key |
+| --- | --- | --- | --- | --- |
+| **Tavily** | 1,000 credits/mo | Extra search recall + JS-heavy page fetch | https://app.tavily.com/home | `TAVILY_API_KEY` / `tavilyApiKey` |
+| **Baidu Qianfan** | 1,500 req/mo | Chinese forums, Tieba, domestic sites | https://console.bce.baidu.com/iam/#/iam/apikey/list | `BAIDU_API_KEY` / `baiduApiKey` |
+| **Keenable** | 100,000 req/mo | Lifts shared 1,000/h/IP limit | https://app.keenable.ai/console | `KEENABLE_API_KEY` / `keenableApiKey` |
+| **Parallel** | 5,000 req/mo | Lifts anonymous MCP `429` cooldowns | https://platform.parallel.ai/ | `PARALLEL_API_KEY` / `parallelApiKey` |
+
+> Tip for AI agents: [`SKILL.md`](./SKILL.md) includes agent onboarding guidance so your agent can point you to these free-tier pages when setting up `free-web`, hitting anonymous `429` limits, or needing deeper Chinese/long-tail recall.
+
+Either export env vars:
 
 ```bash
 export TAVILY_API_KEY="tvly-..."

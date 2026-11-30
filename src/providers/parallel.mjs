@@ -81,7 +81,7 @@ async function initSession(config, signal) {
 		if (!config.keys.parallel) {
 			saveState({ cooldownUntil: Date.now() + ANON_COOLDOWN_MS });
 		}
-		throw new Error("HTTP 429 anonymous rate limit (set PARALLEL_API_KEY to lift)");
+		throw new Error("HTTP 429 anonymous rate limit (get a free key at https://platform.parallel.ai/ and set PARALLEL_API_KEY to lift)");
 	}
 	if (!response.ok) {
 		throw new Error(`init HTTP ${response.status}: ${body.slice(0, 180)}`);
@@ -128,7 +128,7 @@ async function callParallelTool(config, toolName, args, signal) {
 			if (!config.keys.parallel) {
 				saveState({ cooldownUntil: Date.now() + ANON_COOLDOWN_MS });
 			}
-			throw new Error("HTTP 429 anonymous rate limit (set PARALLEL_API_KEY to lift)");
+			throw new Error("HTTP 429 anonymous rate limit (get a free key at https://platform.parallel.ai/ and set PARALLEL_API_KEY to lift)");
 		}
 		if (!response.ok) {
 			throw new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);

@@ -49,6 +49,9 @@ export const PROVIDER_CATALOG = [
 		supportsSearch: true,
 		supportsFetch: true,
 		envVar: "KEENABLE_API_KEY",
+		configKey: "keenableApiKey",
+		freeQuota: "100,000 req/mo free (lifts 1,000/h/IP shared cap)",
+		signupUrl: "https://app.keenable.ai/console",
 		note: "Keyless /v1/search/public & /v1/fetch/public (1,000 req/h/IP; optional free key lifts to 100k/mo)",
 	},
 	{
@@ -59,6 +62,9 @@ export const PROVIDER_CATALOG = [
 		supportsSearch: true,
 		supportsFetch: true,
 		envVar: "PARALLEL_API_KEY",
+		configKey: "parallelApiKey",
+		freeQuota: "5,000 req/mo free (lifts anonymous 429)",
+		signupUrl: "https://platform.parallel.ai/",
 		note: "Keyless MCP web_search & web_fetch (auto 10m cooldown on anonymous 429; optional key lifts limit)",
 	},
 	{
@@ -69,6 +75,9 @@ export const PROVIDER_CATALOG = [
 		supportsSearch: true,
 		supportsFetch: false,
 		envVar: null,
+		configKey: null,
+		freeQuota: "Keyless public MCP",
+		signupUrl: null,
 		note: "Keyless MCP web_search_exa (strong for docs, GitHub, WeChat/Zhihu/Linux.do/V2EX)",
 	},
 	{
@@ -79,6 +88,9 @@ export const PROVIDER_CATALOG = [
 		supportsSearch: true,
 		supportsFetch: false,
 		envVar: null,
+		configKey: null,
+		freeQuota: "Keyless HTML fallback",
+		signupUrl: null,
 		note: "Keyless DuckDuckGo HTML fallback (used automatically only if all primary sources fail)",
 	},
 	{
@@ -89,6 +101,9 @@ export const PROVIDER_CATALOG = [
 		supportsSearch: true,
 		supportsFetch: false,
 		envVar: null,
+		configKey: null,
+		freeQuota: "Keyless public API",
+		signupUrl: null,
 		note: "Keyless SOV2EX search for V2EX Chinese developer forum (opt-in via --provider v2ex)",
 	},
 	{
@@ -99,6 +114,9 @@ export const PROVIDER_CATALOG = [
 		supportsSearch: true,
 		supportsFetch: true,
 		envVar: "TAVILY_API_KEY",
+		configKey: "tavilyApiKey",
+		freeQuota: "1,000 credits/mo free",
+		signupUrl: "https://app.tavily.com/home",
 		note: "OFF by default. Auto-enabled when TAVILY_API_KEY is set (1,000 credits/mo free tier)",
 	},
 	{
@@ -109,6 +127,9 @@ export const PROVIDER_CATALOG = [
 		supportsSearch: true,
 		supportsFetch: false,
 		envVar: "BAIDU_API_KEY",
+		configKey: "baiduApiKey",
+		freeQuota: "1,500 req/mo free (Qianfan v2)",
+		signupUrl: "https://console.bce.baidu.com/iam/#/iam/apikey/list",
 		note: "OFF by default. Auto-enabled when BAIDU_API_KEY is set (Baidu Qianfan v2, 1,500 req/mo free)",
 	},
 ];
@@ -140,6 +161,9 @@ export function getProviderStatuses(config = loadConfig()) {
 			supportsSearch: p.supportsSearch,
 			supportsFetch: p.supportsFetch,
 			envVar: p.envVar,
+			configKey: p.configKey,
+			freeQuota: p.freeQuota,
+			signupUrl: p.signupUrl,
 			note: p.note,
 		};
 	});

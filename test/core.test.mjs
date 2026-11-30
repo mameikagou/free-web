@@ -23,9 +23,12 @@ test("token-based providers stay off by default and auto-enable when keys exist"
 	assert.equal(statuses.keenable.inDefaultPool, true);
 	assert.equal(statuses.tavily.status, "off (no token)");
 	assert.equal(statuses.tavily.inDefaultPool, false);
+	assert.equal(statuses.tavily.signupUrl, "https://app.tavily.com/home");
 	assert.equal(statuses.baidu.status, "off (no token)");
 	assert.equal(statuses.baidu.inDefaultPool, false);
+	assert.equal(statuses.baidu.signupUrl, "https://console.bce.baidu.com/iam/#/iam/apikey/list");
 	assert.equal(statuses.v2ex.inDefaultPool, false);
+	assert.equal(statuses.v2ex.signupUrl, null);
 
 	const keyedCfg = {
 		keys: { keenable: "dummy-kn", parallel: "", tavily: "dummy-tavily", baidu: "dummy-baidu" },

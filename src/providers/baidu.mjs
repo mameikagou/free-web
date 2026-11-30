@@ -5,7 +5,9 @@ const BAIDU_SEARCH_URL = "https://qianfan.baidubce.com/v2/ai_search/web_search";
 function requireBaiduKey(config) {
 	const key = config?.keys?.baidu;
 	if (!key) {
-		throw new Error("baidu is off by default (set BAIDU_API_KEY or baiduApiKey in ~/.config/free-web/config.json)");
+		throw new Error(
+			"baidu is off by default (get a free Qianfan API key at https://console.bce.baidu.com/iam/#/iam/apikey/list and set BAIDU_API_KEY or baiduApiKey in ~/.config/free-web/config.json)",
+		);
 	}
 	return key;
 }

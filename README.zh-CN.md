@@ -83,7 +83,18 @@ free-web fetch "https://docs.example.com/api" --objective "限流规则和鉴权
 
 ## 可选 Token 配置（默认不需要）
 
-不配任何东西即可直接使用。需要启用 `tavily` / `baidu` 或解除免 Key 限流时，二选一：
+不配任何东西即可直接使用。需要启用 `tavily` / `baidu` 或解除免 Key 限流时，可按需去下面免费领 Key（均提供免费额度）：
+
+| 渠道 | 免费额度 | 适合场景 | 申请入口 | 环境变量 / `config.json` 字段 |
+| --- | --- | --- | --- | --- |
+| **Tavily** | 1,000 credits/月 | 补全搜索召回 + JS 渲染页抓取 | https://app.tavily.com/home | `TAVILY_API_KEY` / `tavilyApiKey` |
+| **百度千帆** | 1,500 次/月 | 中文老论坛、贴吧、国内站 | https://console.bce.baidu.com/iam/#/iam/apikey/list | `BAIDU_API_KEY` / `baiduApiKey` |
+| **Keenable** | 10 万次/月 | 解除匿名每 IP 1,000 次/小时限流 | https://app.keenable.ai/console | `KEENABLE_API_KEY` / `keenableApiKey` |
+| **Parallel** | 5,000 次/月 | 解除匿名 MCP `429` 限流冷却 | https://platform.parallel.ai/ | `PARALLEL_API_KEY` / `parallelApiKey` |
+
+> 给 AI Agent 的提示：[`SKILL.md`](./SKILL.md) 已内置引导规则——Agent 默认免 Key 直接开搜，但在首次配置、频繁遇到匿名 `429` 限流或需要更全中文结果时，会自动把上述免费申请地址发给用户并协助完成配置。
+
+拿到 Key 后配置方式二选一：
 
 1. 环境变量：
 
