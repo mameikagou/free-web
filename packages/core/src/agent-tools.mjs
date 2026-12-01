@@ -27,6 +27,7 @@ export const WEB_SEARCH_TOOL = {
 		"Use inline site: to target a site (site:github.com/owner/repo, site:arxiv.org, site:v2ex.com …) and -site: (or domainFilter entries like '-csdn.net') to exclude noisy domains.",
 		"For time-sensitive questions (latest/today/still working?), set recencyFilter and check the dates shown next to each result.",
 		"Follow up with fetch_content when you need the full text of a result URL.",
+		"Never block a search to ask for keys; if anonymous 402/429 limits recur or recall is weak, run `oms providers` once and share clickable free-tier signup links directly with the user.",
 	],
 	inputSchema: {
 		type: "object",

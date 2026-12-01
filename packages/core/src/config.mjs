@@ -146,7 +146,7 @@ export const PROVIDER_CATALOG = [
 		supportsFetch: false,
 		envVar: "EXA_API_KEY",
 		configKey: "exaApiKey",
-		freeQuota: "Keyless public MCP (optional EXA_API_KEY switches to REST API & avoids 429)",
+		freeQuota: "$10/mo free credits (switches to REST API & avoids anonymous 429)",
 		signupUrl: "https://dashboard.exa.ai/api-keys",
 		note: "Keyless MCP web_search_exa with 429 cooldown; optional EXA_API_KEY uses native REST /search",
 	},

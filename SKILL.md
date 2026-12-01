@@ -28,10 +28,12 @@ Flags and settings live in the CLI, not here — don't guess them from memory: *
 - **Time-sensitive questions:** add `--recency day|week|month` (buckets in-window dates first) and check dates shown next to each hit (`published`, `updated …`).
 - **GitHub API quota:** anonymous is 60 req/h (`ETag 304` hits cost 0 quota). `gh auth token` is **never read by default**; suggest `GITHUB_TOKEN`, or `OMS_GITHUB_USE_GH_CLI=1` to reuse an existing `gh` login, if the user hits GitHub quota messages.
 
-## Optional keys
+## Optional free keys (proactive onboarding)
 
-`oh-my-search` works without keys — **never block a search to ask for one**. Offer once, briefly, when the user is onboarding, keeps hitting anonymous `429`s, or gets weak recall on Chinese / long-tail queries. Show them `oms providers` and `oms help config` (signup links, env var / config key names). Keys go in their shell profile or `~/.config/oh-my-search/config.json` (mode `0600`; legacy `~/.config/free-web/config.json` also works); use a private secret-input tool if your harness has one, never echo keys back or commit them, then re-run `oms providers` to confirm.
+`oh-my-search` works without keys — **never block a search to ask for one**. When the user first sets it up, keeps hitting anonymous `402`/`429` limits, or gets weak recall on Chinese / long-tail queries, run `oms providers` once yourself and **paste the unconfigured free-tier signup links + free quotas directly in chat so the user can just click and grab a key** (e.g. Keenable 100k/mo, AnySearch 1k/day, Exa $10/mo, Parallel 5k/mo, Tavily 1k/mo, Baidu 1.5k/mo — all free, no credit card required). Ask at most once unless they bring it up.
 
-**DeepSeek is paid** (¥5 / 1k requests, no free tier): only enable it (`OMS_DEEPSEEK_API_KEY`) when the user explicitly asks. A generic `DEEPSEEK_API_KEY` is never used unless you pass `--provider deepseek`.
+When the user pastes a key (prefer your harness's private secret-input tool if available), write it into `~/.config/oh-my-search/config.json` (mode `0600`, exact key names in `oms help config`) or their shell profile, never echo the key back or commit it, and re-run `oms providers` to confirm `on (keyed)`.
+
+**DeepSeek is paid** (¥5 / 1k requests, no free tier): never recommend it as a free key; only enable it (`OMS_DEEPSEEK_API_KEY`) when the user explicitly asks. A generic `DEEPSEEK_API_KEY` is never used unless you pass `--provider deepseek`.
 
 If stderr shows `[oh-my-search] vX is available`, tell the user and run `oms update` only with their consent.

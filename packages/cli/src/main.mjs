@@ -133,9 +133,10 @@ function printConfigHelp() {
 		`  HTTPS_PROXY / HTTP_PROXY  honored automatically (Node ≥ 22.16)`,
 		`  Legacy FREE_WEB_* variables and ~/.config/free-web/config.json are still read (OMS_* wins).`,
 		``,
-		`Helping a user add a key: pick a source from \`${NAME} providers\`, open its signup page, then`,
-		`export the env var in their shell profile or add the config key to the file above (chmod 600).`,
-		`Paid sources (deepseek) bill per request — only enable them when the user asks.`,
+		`Helping a user add a free key: run \`${NAME} providers\` and share the clickable signup URLs and`,
+		`free quotas from "Optional free-tier API keys" directly in chat so the user can click to grab one,`,
+		`then save it to the config file above (chmod 600) or export the env var. Never echo keys back.`,
+		`Paid sources (deepseek) bill per request — never pitch them as free; only enable when asked.`,
 	);
 	console.log(lines.join("\n"));
 }
