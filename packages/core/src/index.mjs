@@ -8,7 +8,7 @@ import { canonicalCacheUrl, getPageStore, isCacheDisabledByEnv } from "./cache.m
 import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
 import { cleanSnippet, htmlToMarkdown, isBlockedOrThinContent } from "./html.mjs";
 import { assertHttpUrl, fetchText, USER_AGENT } from "./http.mjs";
-import { mergeMultiHits, rankHits, runProvidersWithSoftQuorum } from "./merge.mjs";
+import { applyRecencyCutoff, mergeMultiHits, rankHits, runProvidersWithSoftQuorum } from "./merge.mjs";
 import { extractByObjective } from "./objective.mjs";
 import { fetchAnysearch, isAnysearchCoolingDown, searchAnysearch } from "./providers/anysearch.mjs";
 import { searchArxiv } from "./providers/arxiv.mjs";
@@ -22,6 +22,7 @@ import {
 	isXDomainUrl,
 	isXNoiseUrl,
 	parseXStatusUrl,
+	xStatusDateFromUrl,
 } from "./providers/fxtwitter.mjs";
 import { searchGithub } from "./providers/github.mjs";
 import { fetchGithub, parseGithubUrl } from "./providers/github-fetch.mjs";
@@ -33,7 +34,13 @@ import { searchSearxng } from "./providers/searxng.mjs";
 import { searchSov2ex } from "./providers/sov2ex.mjs";
 import { fetchTavily, searchTavily } from "./providers/tavily.mjs";
 import { searchWikipedia } from "./providers/wikipedia.mjs";
-import { parseSearchQuery, resolveVerticalRoute, urlMatchesAnyDomain } from "./query.mjs";
+import {
+	buildKeywordQuery,
+	parseSearchQuery,
+	resolveVerticalRoute,
+	urlMatchesAnyDomain,
+	urlMatchesPathFilter,
+} from "./query.mjs";
 
 const SEARCH_ALIAS_MAP = new Map();
 for (const p of PROVIDER_CATALOG) {
@@ -87,26 +94,34 @@ export function resolveProviderList(rawProvider, config = loadConfig()) {
 
 /**
  * Per-source hit cleanup applied before merging (and on single-source paths):
- * exclusion hard-filter, snippet/title sanitizing, X/Twitter URL canonicalization.
+ * exclusion hard-filter (hosts and `-site:host/path` sections), snippet/title sanitizing,
+ * X/Twitter URL canonicalization, and exact X post dates decoded from the status ID.
  */
-export function postprocessHits(hits, { domains, excludeDomains } = {}) {
+export function postprocessHits(hits, { domains, excludeDomains, excludePathFilters } = {}) {
 	const targetsX = (domains || []).some((d) => d === "x.com" || d === "twitter.com");
 	const out = [];
 	for (const h of hits || []) {
 		if (!h?.url) continue;
 		if (excludeDomains?.length && urlMatchesAnyDomain(h.url, excludeDomains)) continue;
+		if (excludePathFilters?.length && excludePathFilters.some((f) => urlMatchesPathFilter(h.url, f))) continue;
 		if (targetsX && isXNoiseUrl(h.url, domains)) continue;
 		let url = h.url;
 		if (targetsX) url = canonicalizeXStatusUrl(url);
-		out.push({
+		const next = {
 			...h,
 			url,
 			title: cleanSnippet(h.title) || url,
 			snippet: cleanSnippet(h.snippet),
-		});
+		};
+		// The status ID is the authoritative post time; provider dates for tweets are often crawl/index times.
+		const xDate = xStatusDateFromUrl(url);
+		if (xDate) next.publishedAt = xDate;
+		out.push(next);
 	}
 	return out;
 }
+
+const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 
 export async function search(query, options = {}) {
 	const config = options.config || loadConfig();
@@ -119,7 +134,7 @@ export async function search(query, options = {}) {
 	}
 
 	const parsedQuery = parseSearchQuery(query, options.domains, options.excludeDomains);
-	const cleanQuery = parsedQuery.cleanQuery;
+	const keywordQuery = buildKeywordQuery(parsedQuery);
 	const domains = parsedQuery.domains;
 	const excludeDomains = parsedQuery.excludeDomains;
 	const isDefaultMode =
@@ -156,9 +171,11 @@ export async function search(query, options = {}) {
 		if (excludeDomains?.length) perSource = Math.min(20, perSource + 2);
 
 		const runner = (name, signal) => {
+			// Verticals keep their own scoping (github turns site:github.com/owner/repo into repo:owner/repo, so
+			// its path words are not re-injected); general engines get path words from site:host/path appended.
 			const providerQuery = VERTICAL_PROVIDERS.has(name)
-				? cleanQuery
-				: cleanQuery || parsedQuery.rawQuery;
+				? buildKeywordQuery(parsedQuery, { skipHosts: name === "github" ? ["github.com"] : [], hostFallback: false })
+				: keywordQuery;
 			return SEARCH_RUNNERS[name](providerQuery, {
 				config,
 				num: perSource,
@@ -213,7 +230,7 @@ export async function search(query, options = {}) {
 	// Every exit path (single-source fast path included) goes through the same cleanup.
 	const cleanedFulfilled = fulfilled.map((sr) => ({
 		...sr,
-		hits: postprocessHits(sr.hits, { domains, excludeDomains }),
+		hits: postprocessHits(sr.hits, { domains, excludeDomains, excludePathFilters: parsedQuery.excludePathFilters }),
 	}));
 
 	const singleDomainScoped = Boolean(domains && domains.length === 1) || Boolean(verticalRoute.exclusive);
@@ -223,10 +240,16 @@ export async function search(query, options = {}) {
 		domains,
 		demoteHosts: config.rank?.demoteHosts,
 		preferHosts: config.rank?.preferHosts,
+		pathFilters: parsedQuery.pathFilters,
 	};
-	const hits = cleanedFulfilled.length === 1 && singleDomainScoped
-		? rankHits(cleanedFulfilled[0].hits, rank).slice(0, num)
-		: mergeMultiHits(cleanedFulfilled, num, { maxPerHost, rank });
+	const ranked = cleanedFulfilled.length === 1 && singleDomainScoped
+		? rankHits(cleanedFulfilled[0].hits, rank)
+		: mergeMultiHits(cleanedFulfilled, Number.POSITIVE_INFINITY, {
+			maxPerHost,
+			rank,
+			preferChinese: CJK_RE.test(parsedQuery.rawQuery),
+		});
+	const hits = applyRecencyCutoff(ranked, recency, num).slice(0, num);
 
 	return {
 		query,
@@ -324,6 +347,66 @@ function resolveFetchChain(mode, href, { objective, config, githubRoute }) {
 		chain = chain.filter((step) => step !== "anysearch");
 	}
 	return chain;
+}
+
+const FXTWITTER_HEDGE_DELAY_MS = 2800;
+
+/**
+ * Hedged request pair. `first` starts at once; if it has neither succeeded nor failed after `delayMs`, `second`
+ * starts too and the first success wins (the other attempt is aborted). All timers and listeners are cleared and
+ * every attempt's promise is observed, so a late loser never surfaces as an unhandled rejection.
+ * Resolves { index, value }. Rejects with `err.hedgeErrors`: [firstErr] when `first` failed before the hedge
+ * started, [firstErr, secondErr] when both started attempts failed. Rejects with the outer reason on abort.
+ */
+export function runHedged(first, second, delayMs, outerSignal) {
+	return new Promise((resolve, reject) => {
+		if (outerSignal?.aborted) {
+			reject(outerSignal.reason);
+			return;
+		}
+		const controllers = [new AbortController(), new AbortController()];
+		const errors = [];
+		let started = 0;
+		let failed = 0;
+		let done = false;
+		let timer = null;
+		const onOuterAbort = () => settle(() => reject(outerSignal.reason));
+		function settle(fn) {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			outerSignal?.removeEventListener("abort", onOuterAbort);
+			for (const c of controllers) c.abort(new Error("hedge settled"));
+			fn();
+		}
+		const launch = (i) => {
+			started++;
+			const sig = outerSignal ? AbortSignal.any([controllers[i].signal, outerSignal]) : controllers[i].signal;
+			let p;
+			try {
+				p = Promise.resolve((i === 0 ? first : second)(sig));
+			} catch (err) {
+				p = Promise.reject(err);
+			}
+			p.then(
+				(value) => settle(() => resolve({ index: i, value })),
+				(err) => {
+					if (done) return;
+					errors[i] = err;
+					failed++;
+					if (failed < started) return; // the other attempt is still running
+					const out = new Error("hedged attempts failed");
+					out.hedgeErrors = errors.slice(0, started);
+					settle(() => reject(out));
+				},
+			);
+		};
+		outerSignal?.addEventListener("abort", onOuterAbort, { once: true });
+		launch(0);
+		timer = setTimeout(() => {
+			if (!done) launch(1);
+		}, delayMs);
+	});
 }
 
 async function runFetchStep(step, href, { config, raw, mode, objective, fetchCap, signal }) {
@@ -474,17 +557,41 @@ export async function fetchPage(url, options = {}) {
 	const flightKey = `${cacheKey}|${localObjective ? `obj:${objective}` : "full"}|${bypassRead ? "nc" : "c"}`;
 	const run = async () => {
 		const errors = [];
-		for (const step of chain) {
+		const stepArgs = (step, stepSignal) => ({
+			config,
+			raw,
+			mode,
+			objective: OBJECTIVE_STEPS.has(step) && localObjective ? objective : undefined,
+			fetchCap: fetchCapFor(offset + maxChars + 1000),
+			signal: stepSignal,
+		});
+		let start = 0;
+		// X posts: fxtwitter is richest but occasionally hangs. Hedge: if it has not answered after HEDGE_DELAY_MS,
+		// start the next reader in parallel and take whichever succeeds first.
+		if (mode === "auto" && chain[0] === "fxtwitter" && chain.length > 1) {
+			const hedgeDelayMs = options.hedgeDelayMs ?? FXTWITTER_HEDGE_DELAY_MS;
+			try {
+				const { index, value } = await runHedged(
+					(s) => runFetchStep(chain[0], href, stepArgs(chain[0], s)),
+					(s) => runFetchStep(chain[1], href, stepArgs(chain[1], s)),
+					hedgeDelayMs,
+					signal,
+				);
+				const doc = toDocument(value);
+				remember(doc);
+				if (index === 1) errors.push(`${chain[0]}: no answer within ${hedgeDelayMs}ms, ${chain[1]} answered first`);
+				return { doc, cached: false, errors };
+			} catch (err) {
+				if (signal?.aborted) throw signal.reason ?? err;
+				const failures = err?.hedgeErrors || [err];
+				failures.forEach((e, i) => e && errors.push(`${chain[i]}: ${e?.message || e}`));
+				start = failures.length; // 1: fxtwitter failed fast → continue with chain[1]; 2: both failed
+			}
+		}
+		for (const step of chain.slice(start)) {
 			signal?.throwIfAborted();
 			try {
-				const res = await runFetchStep(step, href, {
-					config,
-					raw,
-					mode,
-					objective: OBJECTIVE_STEPS.has(step) && localObjective ? objective : undefined,
-					fetchCap: fetchCapFor(offset + maxChars + 1000),
-					signal,
-				});
+				const res = await runFetchStep(step, href, stepArgs(step, signal));
 				const doc = toDocument(res);
 				remember(doc);
 				return { doc, cached: false, errors };

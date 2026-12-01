@@ -8,6 +8,7 @@ import {
 	parseSseOrJsonRpc,
 	recencyToIsoDate,
 } from "../http.mjs";
+import { stripBooleanOperators } from "../query.mjs";
 
 const PARALLEL_MCP_URLS = [
 	"https://mcp.parallel.ai/mcp",
@@ -253,7 +254,9 @@ async function fetchParallelRest(url, opts) {
 	return JSON.parse(body);
 }
 
-export async function searchParallel(query, opts) {
+export async function searchParallel(rawQuery, opts) {
+	// Semantic engine: Google-style uppercase OR/AND would be read as words and skew the embedding.
+	const query = stripBooleanOperators(rawQuery);
 	const { config, num = 8, domains, recency, signal } = opts;
 
 	let parsed;

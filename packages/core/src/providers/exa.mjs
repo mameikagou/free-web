@@ -8,6 +8,7 @@ import {
 	parseSseOrJsonRpc,
 	recencyToIsoDate,
 } from "../http.mjs";
+import { stripBooleanOperators } from "../query.mjs";
 
 const EXA_MCP_URL = "https://mcp.exa.ai/mcp?tools=web_search_exa";
 const EXA_REST_SEARCH_URL = "https://api.exa.ai/search";
@@ -194,7 +195,9 @@ async function searchExaRest(query, opts) {
 	return { provider: "exa", hits };
 }
 
-export async function searchExa(query, opts) {
+export async function searchExa(rawQuery, opts) {
+	// Semantic engine: Google-style uppercase OR/AND would be read as words and skew the embedding.
+	const query = stripBooleanOperators(rawQuery);
 	const { config, num = 8, domains, recency, signal } = opts;
 	if (config?.keys?.exa) {
 		return searchExaRest(query, opts);

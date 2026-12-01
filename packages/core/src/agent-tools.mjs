@@ -25,6 +25,7 @@ export const WEB_SEARCH_TOOL = {
 	promptGuidelines: [
 		"Use web_search for routine live web searches (fast, multi-source, zero model quota). Omit provider to use the default pool.",
 		"Use inline site: to target a site (site:github.com/owner/repo, site:arxiv.org, site:v2ex.com …) and -site: (or domainFilter entries like '-csdn.net') to exclude noisy domains.",
+		"Prefer a few focused words (site:x.com/<handle> <topic>) over long boolean OR chains; semantic engines ignore OR.",
 		"For time-sensitive questions (latest/today/still working?), set recencyFilter and check the dates shown next to each result.",
 		"Follow up with fetch_content when you need the full text of a result URL.",
 		"Never block a search to ask for keys; if anonymous 402/429 limits recur or recall is weak, run `oms providers` once and share clickable free-tier signup links directly with the user.",

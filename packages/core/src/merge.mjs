@@ -1,4 +1,5 @@
 import { normalizeUrlForDedup, recencyToIsoDate } from "./http.mjs";
+import { urlMatchesPathFilter } from "./query.mjs";
 
 /**
  * Conservative built-in demotion list: content-farm / scraper mirrors that mostly re-host other people's posts.
@@ -28,41 +29,98 @@ function hostMatches(host, list) {
 	return Boolean(host) && list.some((d) => host === d || host.endsWith(`.${d}`));
 }
 
+const DAY_MS = 86400 * 1000;
+
+function isoDaysAgo(days, now = Date.now()) {
+	return new Date(now - days * DAY_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * Cutoff date used for *local* ranking/filtering. Providers keep the looser `recencyToIsoDate` window (day = 2 days)
+ * as an upstream filter so timezone skew never drops a fresh post; locally "day" means since yesterday (UTC date),
+ * so a post from three days ago is no longer treated as in-window.
+ */
+export function rankCutoffIso(recency, now = Date.now()) {
+	if (!recency) return undefined;
+	if (recency === "day") return isoDaysAgo(1, now);
+	return recencyToIsoDate(recency);
+}
+
+function hitDate(hit) {
+	const date = String(hit.publishedAt || hit.updatedAt || "").slice(0, 10);
+	return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : "";
+}
+
 /**
  * Which bucket a hit falls in for a recency window: 0 = dated inside the window, 1 = undated, 2 = dated before it.
  * The date is publishedAt, else updatedAt (crawl time never counts).
  */
 export function recencyBucket(hit, cutoffIso) {
 	if (!cutoffIso) return 0;
-	const date = String(hit.publishedAt || hit.updatedAt || "").slice(0, 10);
-	if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return 1;
+	const date = hitDate(hit);
+	if (!date) return 1;
 	return date >= cutoffIso ? 0 : 2;
 }
+
+/** Tier offset that keeps every stale hit behind every in-window / undated hit, whatever prefer/path bonuses apply. */
+const STALE_TIER = 10;
 
 /**
  * Stable bucket re-ranking. Every hit gets a tier; hits are stably sorted by tier, so inside a tier the
  * consensus / round-robin order produced by the merger is untouched.
- *   tier = recency bucket (only when `recency` is set: 0 in-window, 1 undated, 2 stale)
+ *   tier = recency bucket (only when `recency` is set: 0 in-window, 1 undated, stale → STALE_TIER)
  *        + 1 if the host is demoted (built-in list + rank.demoteHosts; skipped when the user targeted that host)
  *        - 1 if the host is in rank.preferHosts
+ *        - 1 if the URL sits under a `site:host/path` prefix the user asked for (pathFilters)
+ * Non-stale tiers span -2..2 and stale ones STALE_TIER-2..STALE_TIER+1, so preferHosts / path matches reorder
+ * hits within the fresh group and within the stale group but can never lift a stale hit above a fresh one.
  * @param {Array} hits
- * @param {{ recency?: string, demoteHosts?: string[], preferHosts?: string[], domains?: string[], useDefaultDemotions?: boolean }} opts
+ * @param {{ recency?: string, demoteHosts?: string[], preferHosts?: string[], domains?: string[], useDefaultDemotions?: boolean, pathFilters?: Array<{host: string, pathPrefix: string}>, now?: number }} opts
  */
 export function rankHits(hits, opts = {}) {
-	const cutoff = opts.recency ? recencyToIsoDate(opts.recency) : undefined;
+	const cutoff = rankCutoffIso(opts.recency, opts.now);
 	const prefer = opts.preferHosts || [];
+	const pathFilters = opts.pathFilters || [];
 	const targeted = (opts.domains || []).map((d) => String(d).toLowerCase().replace(/^www\./, ""));
 	const demote = [...(opts.useDefaultDemotions === false ? [] : DEFAULT_DEMOTE_HOSTS), ...(opts.demoteHosts || [])].filter(
 		(d) => !hostMatches(d, prefer) && !targeted.some((t) => t === d || t.endsWith(`.${d}`) || d.endsWith(`.${t}`)),
 	);
-	if (!cutoff && !demote.length && !prefer.length) return hits;
+	if (!cutoff && !demote.length && !prefer.length && !pathFilters.length) return hits;
 	const tiered = hits.map((h, i) => {
 		const host = hostOf(h.url);
-		const tier = recencyBucket(h, cutoff) + (hostMatches(host, demote) ? 1 : 0) - (hostMatches(host, prefer) ? 1 : 0);
+		const bucket = recencyBucket(h, cutoff);
+		const tier =
+			(bucket === 2 ? STALE_TIER : bucket) +
+			(hostMatches(host, demote) ? 1 : 0) -
+			(hostMatches(host, prefer) ? 1 : 0) -
+			(pathFilters.some((f) => urlMatchesPathFilter(h.url, f)) ? 1 : 0);
 		return { h, i, tier };
 	});
 	tiered.sort((a, b) => a.tier - b.tier || a.i - b.i);
 	return tiered.map((t) => t.h);
+}
+
+const RECENCY_SPAN_DAYS = { day: 1, week: 7, month: 30, year: 365 };
+
+/**
+ * Keep clearly out-of-window hits out of a `recency` result list (input should already be rank-ordered):
+ *   - no in-window/undated hit at all → keep everything (stale hits beat an empty answer);
+ *   - at least min(limit, 3) in-window/undated hits → drop every stale hit;
+ *   - otherwise backfill only "near-stale" hits dated within one more window (at least 7 days) before the cutoff,
+ *     and drop the ancient ones (e.g. a 2022 post under --recency day).
+ * Undated hits count as fresh because many engines never report a date; the ranker already puts dated
+ * in-window hits first.
+ */
+export function applyRecencyCutoff(hits, recency, limit, now = Date.now()) {
+	const cutoff = rankCutoffIso(recency, now);
+	if (!cutoff || !hits?.length) return hits;
+	const fresh = hits.filter((h) => recencyBucket(h, cutoff) !== 2);
+	if (!fresh.length) return hits;
+	const enough = Math.min(Math.max(1, Number(limit) || 1), 3);
+	if (fresh.length >= enough) return fresh;
+	const spanDays = Math.max(RECENCY_SPAN_DAYS[recency] || 7, 7);
+	const floor = new Date(Date.parse(`${cutoff}T00:00:00Z`) - spanDays * DAY_MS).toISOString().slice(0, 10);
+	return hits.filter((h) => recencyBucket(h, cutoff) !== 2 || hitDate(h) >= floor);
 }
 
 export async function runProvidersWithSoftQuorum(providerNames, runner, options = {}) {
@@ -194,8 +252,58 @@ export function normalizeTitleFingerprint(title) {
 	return norm.length >= 10 ? norm.slice(0, 64) : "";
 }
 
+const LOCALE_SEGMENTS = new Set([
+	"en", "en-us", "en-gb", "zh", "zh-cn", "zh-tw", "zh-hk", "zh-hans", "zh-hant", "ja", "ja-jp", "ko", "ko-kr",
+	"fr", "de", "es", "pt", "pt-br", "ru", "vi", "th", "id", "tr", "ar", "it", "nl", "pl",
+]);
+
+/** Leading locale segment of a URL path (`/en-US/news/1` → "en-us"), or "" when there is none. */
+export function urlLocale(rawUrl) {
+	try {
+		const segs = new URL(String(rawUrl || "").trim()).pathname.split("/").filter(Boolean);
+		if (segs.length < 2) return ""; // `/en` alone is a locale home page, not a mirror of anything
+		const first = segs[0].toLowerCase().replace(/_/g, "-");
+		return LOCALE_SEGMENTS.has(first) ? first : "";
+	} catch {
+		return "";
+	}
+}
+
+/**
+ * Dedup key that folds language mirrors together: `site.com/ja-JP/news/1` and `site.com/news/1` share a key.
+ * The locale prefix is only stripped when a non-empty path follows, so `site.com/en` and `site.com/` stay apart.
+ * Built on normalizeUrlForDedup, whose own public behavior is unchanged.
+ */
+export function normalizeLocaleMirrorKey(rawUrl) {
+	const key = normalizeUrlForDedup(rawUrl);
+	const locale = urlLocale(rawUrl);
+	if (!locale) return key;
+	const slash = key.indexOf("/");
+	if (slash === -1) return key;
+	const host = key.slice(0, slash);
+	const rest = key.slice(slash + 1);
+	const firstEnd = rest.indexOf("/");
+	return firstEnd === -1 ? key : `${host}/${rest.slice(firstEnd + 1)}`;
+}
+
+/** Lower is better: which language mirror to keep for the reader's query language. */
+function localeScore(locale, preferChinese) {
+	const lang = locale.split("-")[0];
+	if (preferChinese) {
+		if (lang === "zh") return 0;
+		if (!locale) return 1;
+		if (lang === "en") return 2;
+		if (lang === "ja" || lang === "ko") return 4;
+		return 3;
+	}
+	if (!locale || lang === "en") return 0;
+	if (lang === "ja" || lang === "ko") return 3;
+	return 2;
+}
+
 export function mergeMultiHits(sourceResults, limit, options = {}) {
 	const maxPerHost = options.maxPerHost === undefined ? 2 : options.maxPerHost;
+	const preferChinese = Boolean(options.preferChinese);
 	// With re-ranking, order the whole candidate set first, then bucket, then cut to `limit`.
 	const finalLimit = limit;
 	if (options.rank) limit = Number.POSITIVE_INFINITY;
@@ -204,21 +312,28 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 
 	sourceResults.forEach((sr, sIdx) => {
 		(sr.hits || []).forEach((h, rank) => {
-			const key = normalizeUrlForDedup(h.url);
+			const key = normalizeLocaleMirrorKey(h.url);
 			if (!key) return;
 			const existing = byKey.get(key);
 			if (existing) {
 				for (const s of h.sources || [sr.provider]) {
 					if (!existing.sources.includes(s)) existing.sources.push(s);
 				}
-				if ((h.snippet || "").length > (existing.snippet || "").length) {
+				const score = localeScore(urlLocale(h.url), preferChinese);
+				if (score < existing._localeScore) {
+					// A language mirror that suits the reader better: keep its URL/title/snippet together.
+					existing.url = String(h.url || "").trim();
+					if (h.title) existing.title = String(h.title).trim();
+					if (h.snippet) existing.snippet = String(h.snippet).trim();
+					existing._localeScore = score;
+				} else if (score === existing._localeScore && (h.snippet || "").length > (existing.snippet || "").length) {
 					existing.snippet = h.snippet;
 				}
 				if (!existing.title && h.title) existing.title = h.title;
 				if (!existing.publishedAt && h.publishedAt) existing.publishedAt = h.publishedAt;
 				if (!existing.updatedAt && h.updatedAt) existing.updatedAt = h.updatedAt;
 				if (!existing.crawledAt && h.crawledAt) existing.crawledAt = h.crawledAt;
-				if (existing.url.startsWith("http://") && h.url.startsWith("https://")) {
+				if (existing.url.startsWith("http://") && h.url.startsWith("https://") && urlLocale(h.url) === urlLocale(existing.url)) {
 					existing.url = h.url;
 				}
 				existing._rankSum += rank;
@@ -234,6 +349,7 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 					sources: [...(h.sources || [sr.provider])],
 					_rankSum: rank,
 					_bestRank: rank,
+					_localeScore: localeScore(urlLocale(h.url), preferChinese),
 				});
 				orders[sIdx].push(key);
 			}
@@ -309,7 +425,7 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 	}
 
 	const ordered = options.rank ? rankHits(picked, options.rank) : picked;
-	return ordered.slice(0, finalLimit).map(({ _rankSum, _bestRank, ...clean }) => dropEmptyDates(clean));
+	return ordered.slice(0, finalLimit).map(({ _rankSum, _bestRank, _localeScore, ...clean }) => dropEmptyDates(clean));
 }
 
 function dropEmptyDates(item) {

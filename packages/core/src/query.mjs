@@ -6,8 +6,118 @@
  * keyword query so each provider can translate domains into its native filter.
  */
 
-const SITE_TOKEN_RE = /(?:^|\s)site:([^\s)"']+)/gi;
-const EXCLUDE_SITE_TOKEN_RE = /(?:^|\s)-site:([^\s)"']+)/gi;
+// The left boundary also accepts "(" so `(site:a.com OR site:b.com) words` is parsed; the "(" is kept for the cleaner.
+const SITE_TOKEN_RE = /(^|[\s(])site:([^\s)"']+)/gi;
+const EXCLUDE_SITE_TOKEN_RE = /(^|[\s(])-site:([^\s)"']+)/gi;
+
+/**
+ * Path segments that carry no topical signal (locales, section names, URL plumbing).
+ * `site:x.com/i/web/status/1` contributes nothing; `site:x.com/MinakoOikawa` contributes "MinakoOikawa".
+ */
+const GENERIC_PATH_SEGMENTS = new Set([
+	"en", "en-us", "en-gb", "zh", "zh-cn", "zh-tw", "zh-hk", "zh-hans", "zh-hant", "ja", "ja-jp", "ko", "ko-kr",
+	"fr", "de", "es", "pt", "pt-br", "ru", "it", "nl", "pl", "vi", "th", "tr", "ar",
+	"docs", "doc", "blog", "blogs", "news", "status", "statuses", "wiki", "i", "web", "www", "posts", "post", "p", "t",
+	"article", "articles", "a", "u", "user", "users", "profile", "tag", "tags", "topic", "topics", "category",
+	"categories", "c", "r", "s", "page", "pages", "index", "home", "latest", "help", "support", "guide", "guides",
+	"api", "reference", "manual", "learn", "community", "forum", "forums", "discussions", "questions", "q",
+	"issues", "pull", "pulls", "releases", "tree", "blob", "main", "master", "html", "htm", "php", "aspx", "amp",
+]);
+
+/**
+ * Split a `site:` target into host + optional path prefix + informative path words.
+ * @returns {{ host: string, pathPrefix: string, pathTerms: string[] }}
+ */
+export function parseSiteTarget(raw) {
+	let s = String(raw || "").trim();
+	s = s.replace(/^https?:\/\//i, "");
+	const cut = s.search(/[/?#]/);
+	const hostPart = cut === -1 ? s : s.slice(0, cut);
+	const rest = cut === -1 ? "" : s.slice(cut);
+	const host = normalizeHost(hostPart);
+	const pathOnly = rest.startsWith("/") ? rest.split(/[?#]/, 1)[0] : "";
+	const segments = pathOnly.split("/").filter(Boolean).map((seg) => {
+		try {
+			return decodeURIComponent(seg);
+		} catch {
+			return seg;
+		}
+	});
+	const pathPrefix = segments.length ? `/${segments.join("/")}` : "";
+	const pathTerms = [];
+	for (const seg of segments) {
+		const lower = seg.toLowerCase().replace(/\.(?:html?|php|aspx?|md)$/, "");
+		if (!lower || GENERIC_PATH_SEGMENTS.has(lower) || /^[a-z]{2}[-_][a-z]{2,4}$/.test(lower)) continue;
+		if (/^\d+$/.test(lower) || /^[0-9a-f]{12,}$/.test(lower) || lower.length < 2) continue; // ids / hashes
+		const word = seg.replace(/\.(?:html?|php|aspx?|md)$/i, "").replace(/[-_+]+/g, " ").trim();
+		if (word && !pathTerms.some((t) => t.toLowerCase() === word.toLowerCase())) pathTerms.push(word);
+	}
+	return { host, pathPrefix, pathTerms };
+}
+
+/**
+ * Remove boolean-operator debris left behind after stripping `site:` tokens, e.g.
+ * `site:a OR site:b words` → `OR words` → `words`; `(site:a OR site:b) x` → `( OR ) x` → `x`.
+ * Only UPPERCASE OR/AND are operators — natural-language "or"/"and" are never touched.
+ */
+export function cleanBooleanResidue(text) {
+	let s = String(text || "");
+	for (let i = 0; i < 8; i++) {
+		const before = s;
+		s = s
+			.replace(/\(\s*(?:(?:OR|AND)\s*)*\)/g, " ") // `( )`, `( OR )`, `(OR AND)`
+			.replace(/\(\s*(?:OR|AND)\s+/g, "(") // `(OR x` → `(x`
+			.replace(/\s+(?:OR|AND)\s*\)/g, ")") // `x OR)` → `x)`
+			.replace(/\b(OR|AND)(?:\s+(?:OR|AND)\b)+/g, "$1") // `OR OR`, `OR AND` → first
+			.replace(/^\s*(?:OR|AND)\b\s*/, "") // leading
+			.replace(/\s*\b(?:OR|AND)\s*$/, "") // trailing
+			.replace(/\s+/g, " ")
+			.trim();
+		if (s === before) break;
+	}
+	return s;
+}
+
+/**
+ * For semantic (embedding) engines like Exa / Parallel: drop standalone UPPERCASE OR/AND outside quotes,
+ * which they would otherwise read as words. Quoted phrases and lowercase "or"/"and" stay intact.
+ */
+export function stripBooleanOperators(query) {
+	const input = String(query || "");
+	const parts = input.split(/("[^"]*")/);
+	const out = parts.map((part, i) => {
+		if (i % 2 === 1) return part; // quoted phrase
+		return part.replace(/(^|\s)(?:OR|AND)(?=\s|$)/g, "$1");
+	});
+	const cleaned = out.join("").replace(/\s+/g, " ").trim();
+	return cleaned || input.trim();
+}
+
+function includesTerm(query, term) {
+	const q = String(query || "").toLowerCase();
+	return term.toLowerCase().split(/\s+/).every((w) => q.includes(w));
+}
+
+/**
+ * Keyword query for a provider: `cleanQuery` plus path words from `site:host/path` targets that the user did not
+ * already type. `skipHosts` keeps a vertical (e.g. github's `repo:owner/repo` scope) from getting duplicate words.
+ * Never returns a bare `site:` operator string: an otherwise empty query falls back to the target host names
+ * (Tavily rejects a query made only of site: operators with HTTP 400). Verticals pass `hostFallback: false`.
+ */
+export function buildKeywordQuery(parsed, { skipHosts = [], hostFallback = true } = {}) {
+	const base = String(parsed?.cleanQuery || "").trim();
+	const extra = [];
+	for (const target of parsed?.siteTargets || []) {
+		if (skipHosts.some((h) => matchesDomain(target.host, h))) continue;
+		for (const term of target.pathTerms) {
+			if (!includesTerm(base, term) && !extra.some((t) => t.toLowerCase() === term.toLowerCase())) extra.push(term);
+		}
+	}
+	const joined = [...extra, base].filter(Boolean).join(" ").trim();
+	if (joined || !hostFallback) return joined;
+	if (parsed?.domains?.length && parsed?.inlineSites?.length) return parsed.domains.join(" ");
+	return String(parsed?.rawQuery || "").trim();
+}
 
 const VERTICAL_ROUTES = [
 	{ domain: "v2ex.com", provider: "v2ex" },
@@ -35,25 +145,31 @@ export function parseSearchQuery(rawQuery, explicitDomains, explicitExcludeDomai
 	const input = String(rawQuery || "").trim();
 	const foundHosts = [];
 	const foundExcludes = [];
+	const siteTargets = [];
+	const excludePathFilters = [];
+	const keepParen = (pre) => (pre === "(" ? "(" : " ");
 
 	const stripped = input
-		.replace(EXCLUDE_SITE_TOKEN_RE, (_match, rawTarget) => {
-			const host = normalizeHost(rawTarget);
-			if (host && !foundExcludes.includes(host)) {
-				foundExcludes.push(host);
+		.replace(EXCLUDE_SITE_TOKEN_RE, (_match, pre, rawTarget) => {
+			const target = parseSiteTarget(rawTarget);
+			if (target.host && target.pathPrefix) {
+				// `-site:host/path` excludes only that section locally; excluding the whole host upstream would be wrong.
+				if (!excludePathFilters.some((f) => f.host === target.host && f.pathPrefix === target.pathPrefix)) {
+					excludePathFilters.push({ host: target.host, pathPrefix: target.pathPrefix });
+				}
+			} else if (target.host && !foundExcludes.includes(target.host)) {
+				foundExcludes.push(target.host);
 			}
-			return " ";
+			return keepParen(pre);
 		})
-		.replace(SITE_TOKEN_RE, (_match, rawTarget) => {
-			const host = normalizeHost(rawTarget);
-			if (host && !foundHosts.includes(host)) {
-				foundHosts.push(host);
+		.replace(SITE_TOKEN_RE, (_match, pre, rawTarget) => {
+			const target = parseSiteTarget(rawTarget);
+			if (target.host) {
+				if (!foundHosts.includes(target.host)) foundHosts.push(target.host);
+				siteTargets.push(target);
 			}
-			return " ";
-		})
-		.replace(/\(\s*\)/g, " ")
-		.replace(/\s+/g, " ")
-		.trim();
+			return keepParen(pre);
+		});
 
 	const mergedDomains = [];
 	const mergedExcludes = [];
@@ -74,14 +190,38 @@ export function parseSearchQuery(rawQuery, explicitDomains, explicitExcludeDomai
 	}
 	for (const d of [...(explicitExcludeDomains || []), ...foundExcludes]) pushExclude(d);
 
-	const hadDirectives = foundHosts.length > 0 || foundExcludes.length > 0;
+	const hadDirectives = siteTargets.length > 0 || foundExcludes.length > 0 || excludePathFilters.length > 0;
+	const pathFilters = siteTargets
+		.filter((t) => t.pathPrefix)
+		.map(({ host, pathPrefix }) => ({ host, pathPrefix }));
 	return {
 		rawQuery: input,
-		cleanQuery: hadDirectives ? stripped : input,
+		cleanQuery: hadDirectives ? cleanBooleanResidue(stripped) : input,
 		domains: mergedDomains.length ? mergedDomains : undefined,
 		excludeDomains: mergedExcludes.length ? mergedExcludes : undefined,
 		inlineSites: foundHosts,
+		siteTargets,
+		pathFilters: pathFilters.length ? pathFilters : undefined,
+		excludePathFilters: excludePathFilters.length ? excludePathFilters : undefined,
 	};
+}
+
+/** True when `url` is on `filter.host` (subdomains included) under `filter.pathPrefix` (segment boundary, case-insensitive). */
+export function urlMatchesPathFilter(url, filter) {
+	let u;
+	try {
+		u = new URL(String(url || "").trim());
+	} catch {
+		return false;
+	}
+	if (!matchesDomain(u.hostname, filter.host)) return false;
+	const prefix = String(filter.pathPrefix || "").replace(/\/+$/, "").toLowerCase();
+	if (!prefix) return true;
+	let path = u.pathname.toLowerCase();
+	try {
+		path = decodeURIComponent(path);
+	} catch {}
+	return path === prefix || path.startsWith(`${prefix}/`);
 }
 
 /** True when `url`'s host matches any domain in `domains` (subdomains included). */

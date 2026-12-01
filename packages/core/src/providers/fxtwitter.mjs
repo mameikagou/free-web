@@ -54,6 +54,30 @@ export function parseXStatusUrl(rawUrl) {
 	}
 }
 
+const TWITTER_EPOCH_MS = 1288834974657n;
+
+/**
+ * Exact creation time encoded in an X/Twitter Snowflake status ID (IDs issued since late 2010 are > 10^15):
+ * milliseconds = (id >> 22) + Twitter epoch. Returns an ISO timestamp, or "" for pre-Snowflake / invalid IDs.
+ */
+export function xSnowflakeTime(id) {
+	const s = String(id || "").trim();
+	if (!/^\d{16,25}$/.test(s)) return "";
+	try {
+		const ms = Number((BigInt(s) >> 22n) + TWITTER_EPOCH_MS);
+		const date = new Date(ms);
+		return Number.isFinite(date.getTime()) ? date.toISOString() : "";
+	} catch {
+		return "";
+	}
+}
+
+/** `YYYY-MM-DD` post date of an X status URL, decoded from its Snowflake ID ("" if not a status URL). */
+export function xStatusDateFromUrl(rawUrl) {
+	const parsed = parseXStatusUrl(rawUrl);
+	return parsed ? xSnowflakeTime(parsed.id).slice(0, 10) : "";
+}
+
 export function canonicalizeXStatusUrl(rawUrl) {
 	const parsed = parseXStatusUrl(rawUrl);
 	if (!parsed) return rawUrl;
@@ -156,13 +180,18 @@ export function parseFxTwitterResponse(parsed, fallbackUrl) {
 	const title = preview ? `${handle}: ${preview}` : `${handle} status ${tweet.id || ""}`.trim();
 	const content = formatTweetBody(tweet);
 	if (!content) throw new Error("empty tweet content");
+	const created = tweet.created_timestamp ? new Date(Number(tweet.created_timestamp) * 1000).toISOString() : "";
+	const publishedAt = (created || xSnowflakeTime(tweet.id || parseXStatusUrl(fallbackUrl)?.id)).slice(0, 10);
 	return {
 		title,
 		finalUrl: String(tweet.url || fallbackUrl).trim(),
 		content,
 		source: "fxtwitter",
+		...(publishedAt ? { publishedAt } : {}),
 	};
 }
+
+export const FXTWITTER_TIMEOUT_MS = 5500;
 
 export async function fetchFxTwitter(url, opts = {}) {
 	const href = assertHttpUrl(url);
@@ -177,7 +206,9 @@ export async function fetchFxTwitter(url, opts = {}) {
 			accept: "application/json",
 			"user-agent": "oh-my-search/0.4",
 		},
-		timeoutMs: 10000,
+		// Kept short: fetchPage hedges to the next provider after ~2.8 s anyway, and a stuck fxtwitter
+		// request should not hold the chain for long.
+		timeoutMs: opts.timeoutMs ?? FXTWITTER_TIMEOUT_MS,
 		signal: opts.signal,
 	});
 	if (!response.ok) {

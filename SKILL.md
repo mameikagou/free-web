@@ -12,6 +12,7 @@ Use `oh-my-search` (short alias: `oms`) for fast multi-source web search and cle
 ```bash
 oms search "<query>"                 # keyless multi-source search, consensus-first
 oms search <words> -site:csdn.net    # site: restricts / -site: excludes; flags & error codes work unquoted
+oms search "site:x.com/<handle> <topic>"  # short focused words beat long boolean OR chains
 oms fetch "<url>"                    # clean Markdown; footer shows total length + next --offset
 oms fetch "<url>" --offset <n>       # continue a long page (served from a 10-minute local cache)
 oms fetch "<url>" --objective "<q>"  # relevant passages only (remote or local zero-dep BM25; output says if not applied)
