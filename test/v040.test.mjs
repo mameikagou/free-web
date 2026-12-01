@@ -92,7 +92,7 @@ test("package manifests: workspaces, matching versions, only @oh-my-search/core 
 	assert.equal(root.version, "0.4.0");
 	assert.deepEqual(root.workspaces, ["packages/*"]);
 	assert.equal(root.dependencies, undefined, "root has no runtime dependencies");
-	for (const bin of ["oh-my-search", "oms", "free-web"]) assert.ok(root.bin[bin], bin);
+	for (const bin of ["oh-my-search", "oms", "oh-my-search-mcp"]) assert.ok(root.bin[bin], bin);
 	for (const target of Object.values(root.bin)) assert.ok(fs.existsSync(path.join(ROOT, target)), target);
 
 	const pkgs = { core: read("packages/core/package.json"), cli: read("packages/cli/package.json"), mcp: read("packages/mcp/package.json") };
@@ -124,7 +124,7 @@ test("decoupling: core imports neither CLI nor MCP; CLI never imports MCP; MCP n
 });
 
 test("all entry points run straight from the checkout (no node_modules needed)", () => {
-	for (const rel of ["packages/cli/bin/oh-my-search.mjs", "bin/free-web.mjs", "packages/mcp/bin/oh-my-search-mcp.mjs"]) {
+	for (const rel of ["packages/cli/bin/oh-my-search.mjs", "packages/mcp/bin/oh-my-search-mcp.mjs"]) {
 		const r = nodeRun(rel, ["--version"]);
 		assert.equal(r.status, 0, `${rel}: ${r.stderr}`);
 		assert.match(`${r.stdout}${r.stderr}`, /0\.4\.0/, rel);
@@ -594,13 +594,11 @@ test("update --check reports versions without running anything; update runs only
 // Pi adapter (TypeScript; loaded with Node's built-in type stripping when available)
 // ---------------------------------------------------------------------------
 
-test("Pi adapters register both tools from core (new name and legacy free-web.ts)", { skip: !process.features?.typescript }, async () => {
-	for (const file of ["oh-my-search.ts", "free-web.ts"]) {
-		const mod = await import(path.join(ROOT, "integrations/pi", file));
-		const tools = {};
-		await mod.default({ registerTool: (t) => (tools[t.name] = t) });
-		assert.deepEqual(Object.keys(tools), ["web_search", "fetch_content"], file);
-		assert.equal(tools.fetch_content.parameters, core.FETCH_CONTENT_TOOL.inputSchema, "schema comes from core");
-		await assert.rejects(tools.fetch_content.execute("1", {}, undefined, () => {}), /No URL provided/);
-	}
+test("Pi adapter registers both tools from core", { skip: !process.features?.typescript }, async () => {
+	const mod = await import(path.join(ROOT, "integrations/pi/oh-my-search.ts"));
+	const tools = {};
+	await mod.default({ registerTool: (t) => (tools[t.name] = t) });
+	assert.deepEqual(Object.keys(tools), ["web_search", "fetch_content"]);
+	assert.equal(tools.fetch_content.parameters, core.FETCH_CONTENT_TOOL.inputSchema, "schema comes from core");
+	await assert.rejects(tools.fetch_content.execute("1", {}, undefined, () => {}), /No URL provided/);
 });

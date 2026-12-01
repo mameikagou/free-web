@@ -5,7 +5,7 @@ description: Zero-dependency multi-source web search and clean page extraction C
 
 # oh-my-search
 
-Use `oh-my-search` (short alias: `oms`; legacy alias: `free-web`) for fast multi-source web search and clean page extraction.
+Use `oh-my-search` (short alias: `oms`) for fast multi-source web search and clean page extraction.
 
 ## Core usage
 

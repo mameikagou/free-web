@@ -64,7 +64,7 @@
 ### 安装
 
 ```bash
-# 直接从 GitHub 全局安装（同时注册 oh-my-search / oms / oh-my-search-mcp / oms-mcp 及旧别名 free-web）
+# 直接从 GitHub 全局安装（同时注册 oh-my-search / oms / oh-my-search-mcp / oms-mcp）
 npm i -g github:mameikagou/oh-my-search
 
 # 或者直接克隆，无需 npm install 即可运行
@@ -145,9 +145,7 @@ oms update --check
 | `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API（`searchWeb`、`fetchPage`、`runWebSearch`、`runFetchContent`） | 垂直路由、多源融合、本地 BM25、缓存、ETag、15 个数据源。零 CLI、零 MCP。 |
 | `@oh-my-search/cli` | [`packages/cli`](packages/cli) | `oh-my-search`、`oms` | 参数解析、两级 `--help`、终端输出、`update [--check]`。不引入任何 MCP 模块。 |
 | `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp`、`oms-mcp` | 独立零依赖 Stdio MCP Server（`web_search`、`fetch_content`）。不引入任何 CLI 模块。 |
-| Pi 扩展 | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | 基于 core 的 Pi 原生工具适配（保留 `free-web.ts` 兼容转发）。 |
-
-> **从 `free-web` 无痛升级**：完全向后兼容——旧命令 `free-web`、环境变量 `FREE_WEB_*`、配置文件 `~/.config/free-web/config.json` 全部自动生效（配置了新的 `OMS_*` 或 `~/.config/oh-my-search/config.json` 时优先走新值）。
+| Pi 扩展 | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | 基于 core 的 Pi 原生工具适配。 |
 
 ---
 

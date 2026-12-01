@@ -64,7 +64,7 @@
 ### Install
 
 ```bash
-# Install globally directly from GitHub (gives you: oh-my-search, oms, oh-my-search-mcp, oms-mcp, and legacy free-web)
+# Install globally directly from GitHub (gives you: oh-my-search, oms, oh-my-search-mcp, oms-mcp)
 npm i -g github:mameikagou/oh-my-search
 
 # Or clone and run directly with ZERO npm install
@@ -145,9 +145,7 @@ Or run directly from a local clone without global install:
 | `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API (`searchWeb`, `fetchPage`, `runWebSearch`, `runFetchContent`) | Search routing, quorum merge, BM25 `--objective`, cache, ETag, 15 providers. Zero CLI, zero MCP. |
 | `@oh-my-search/cli` | [`packages/cli`](packages/cli) | `oh-my-search`, `oms` | Argument parser, two-level `--help`, terminal formatting, `update [--check]`. Zero MCP imports. |
 | `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp`, `oms-mcp` | Standalone Stdio MCP server (`web_search`, `fetch_content`). Zero CLI imports. |
-| Pi Extension | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | Native Pi agent tool adapter over core (plus `free-web.ts` compat shim). |
-
-> **Upgrading from `free-web`?** Fully backward-compatible: `free-web` binary alias, `FREE_WEB_*` env vars, and `~/.config/free-web/config.json` continue to work automatically (`OMS_*` and `~/.config/oh-my-search/config.json` take precedence).
+| Pi Extension | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | Native Pi agent tool adapter over core. |
 
 ---
 

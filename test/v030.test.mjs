@@ -785,7 +785,7 @@ test("update check: version compare, due logic, notice wording, background fetch
 
 test("two-level help: compact main page, per-command pages, config page rendered from the catalog", async () => {
 	const { execFileSync } = await import("node:child_process");
-	const bin = new URL("../bin/free-web.mjs", import.meta.url).pathname;
+	const bin = new URL("../packages/cli/bin/oh-my-search.mjs", import.meta.url).pathname;
 	const env = { ...process.env, FREE_WEB_NO_UPDATE_CHECK: "1", HTTPS_PROXY: "", HTTP_PROXY: "", https_proxy: "", http_proxy: "" };
 	const run = (...args) => execFileSync(process.execPath, [bin, ...args], { env, encoding: "utf8" });
 	const main = run("--help");
