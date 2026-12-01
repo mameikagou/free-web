@@ -142,7 +142,7 @@ oms update --check
 
 | 包名 | 目录 | 入口 / 命令 | 职责边界 |
 | --- | --- | --- | --- |
-| `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API（`searchWeb`、`fetchPage`、`runWebSearch`、`runFetchContent`） | 垂直路由、多源融合、本地 BM25、缓存、ETag、15 个数据源。零 CLI、零 MCP。 |
+| `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API（`search`、`fetchPage`、`runWebSearch`、`runFetchContent`） | 垂直路由、多源融合、本地 BM25、缓存、ETag、16 个数据源。零 CLI、零 MCP。 |
 | `@oh-my-search/cli` | [`packages/cli`](packages/cli) | `oh-my-search`、`oms` | 参数解析、两级 `--help`、终端输出、`update [--check]`。不引入任何 MCP 模块。 |
 | `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp`、`oms-mcp` | 独立零依赖 Stdio MCP Server（`web_search`、`fetch_content`）。不引入任何 CLI 模块。 |
 | Pi 扩展 | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | 基于 core 的 Pi 原生工具适配。 |
@@ -155,11 +155,11 @@ oms update --check
 
 | 分类 | 数据源 | 说明 |
 | --- | --- | --- |
-| **免 Key 通用搜索池** | `keenable`、`exa`（匿名）、`parallel`（MCP）、`ddg` | 开箱即用，并发竞速 + 多源共识排序 |
+| **免 Key 通用搜索池** | `keenable`、`exa`（匿名）、`parallel`（MCP）、`anysearch`（匿名）、`ddg` | 开箱即用，并发竞速 + 多源共识排序 |
 | **免 Key 垂直快通道** | `github`、`hn`（Algolia）、`arxiv`、`wikipedia`、`v2ex`、`fxtwitter` | 命中 `site:` 或对应 URL 自动直连；GitHub 支持 `ETag 304` 与可选 `GITHUB_TOKEN` / `OMS_GITHUB_USE_GH_CLI=1` |
-| **免 Key 网页抓取链** | `local`、`keenable`、`parallel`、`jina` | 干净 Markdown 提取 + GBK/GB18030 解码 + 反爬兜底 |
-| **可选免费额度 BYOK** | `exa`（API Key）、`tavily`、`parallel`（REST）、`baidu` | 默认关闭，配 Key 后显著提升召回率与稳定性 |
-| **自建 / 按需付费** | `searxng`、`deepseek` | `searxng` 配 `SEARXNG_URL`；`deepseek`（¥5/千次）默认关闭，仅按需显式启用 |
+| **免 Key 网页抓取链** | `local`、`keenable`、`parallel`、`anysearch`、`jina` | 干净 Markdown 提取 + GBK/GB18030 解码 + 反爬兜底 |
+| **可选免费额度 BYOK** | `anysearch`（1千次/天）、`exa`（API Key）、`tavily`、`parallel`（REST）、`baidu` | 可选配免费 Key，解除匿名限流并显著提升召回与稳定性 |
+| **自建 / 按需付费** | `searxng`、`deepseek` | `searxng` 配 `SEARXNG_ENDPOINT`；`deepseek`（¥5/千次）默认关闭，仅按需显式启用 |
 
 ---
 

@@ -13,7 +13,7 @@ const MULTI_URL_BUDGET = 24000;
 const INCLUDE_CONTENT_URLS = 3;
 const INCLUDE_CONTENT_CHARS = 4000;
 
-export const FETCH_PROVIDER_CHOICES = ["auto", "local", "keenable", "parallel", "jina", "tavily", "deepseek"];
+export const FETCH_PROVIDER_CHOICES = ["auto", "local", "keenable", "parallel", "anysearch", "jina", "tavily", "deepseek"];
 
 export const WEB_SEARCH_TOOL = {
 	name: "web_search",

@@ -75,7 +75,7 @@ function printFetchHelp() {
   --no-cache               Re-fetch now (bypasses and refreshes the 10-minute local page cache)
   --raw                    Local fetch without HTML→Markdown cleanup
   --json                   Machine-readable output (content + totalChars/offset/nextOffset/hasMore)
-  --provider <mode>        Troubleshooting only: auto (default) | local | keenable | parallel | jina | tavily | deepseek
+  --provider <mode>        Troubleshooting only: auto (default) | local | keenable | parallel | anysearch | jina | tavily | deepseek
 
 auto routes X/Twitter posts and GitHub issue/PR/release/file URLs (#L10-L40 anchors) by itself.
 

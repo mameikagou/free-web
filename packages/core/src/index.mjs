@@ -10,6 +10,7 @@ import { cleanSnippet, htmlToMarkdown, isBlockedOrThinContent } from "./html.mjs
 import { assertHttpUrl, fetchText, USER_AGENT } from "./http.mjs";
 import { mergeMultiHits, rankHits, runProvidersWithSoftQuorum } from "./merge.mjs";
 import { extractByObjective } from "./objective.mjs";
+import { fetchAnysearch, isAnysearchCoolingDown, searchAnysearch } from "./providers/anysearch.mjs";
 import { searchArxiv } from "./providers/arxiv.mjs";
 import { searchBaidu } from "./providers/baidu.mjs";
 import { searchDdg } from "./providers/ddg.mjs";
@@ -45,6 +46,7 @@ const SEARCH_RUNNERS = {
 	keenable: searchKeenable,
 	parallel: searchParallel,
 	exa: searchExa,
+	anysearch: searchAnysearch,
 	ddg: searchDdg,
 	v2ex: searchSov2ex,
 	hn: searchHn,
@@ -65,7 +67,7 @@ export function resolveProviderList(rawProvider, config = loadConfig()) {
 		return getDefaultSearchProviders(config);
 	}
 	if (key === "free" || key === "keyless" || key === "fast") {
-		return ["keenable", "parallel", "exa"];
+		return ["keenable", "parallel", "exa", "anysearch"];
 	}
 	if (key === "dual") {
 		return ["keenable", "parallel"];
@@ -112,7 +114,7 @@ export async function search(query, options = {}) {
 	const providerList = resolveProviderList(rawProvider, config);
 	if (!providerList) {
 		throw new Error(
-			`Unsupported provider "${options.provider}". Use auto, free, dual, keenable, parallel, exa, v2ex, hn, github, arxiv, wiki, ddg, tavily, baidu, deepseek, searxng, or a comma list.`,
+			`Unsupported provider "${options.provider}". Use auto, free, dual, keenable, parallel, exa, anysearch, v2ex, hn, github, arxiv, wiki, ddg, tavily, baidu, deepseek, searxng, or a comma list.`,
 		);
 	}
 
@@ -134,6 +136,9 @@ export async function search(query, options = {}) {
 	}
 	if (activeProviders.length > 1 && activeProviders.includes("exa") && isExaCoolingDown(config)) {
 		activeProviders = activeProviders.filter((p) => p !== "exa");
+	}
+	if (activeProviders.length > 1 && activeProviders.includes("anysearch") && isAnysearchCoolingDown(config)) {
+		activeProviders = activeProviders.filter((p) => p !== "anysearch");
 	}
 
 	const verticalRoute = isDefaultMode ? resolveVerticalRoute(domains) : { exclusive: null, extra: [] };
@@ -277,6 +282,8 @@ const FETCH_MODE_ALIASES = {
 	kn: "keenable",
 	parallel: "parallel",
 	pl: "parallel",
+	anysearch: "anysearch",
+	as: "anysearch",
 	jina: "jina",
 	tavily: "tavily",
 	tvly: "tavily",
@@ -296,22 +303,25 @@ function resolveFetchChain(mode, href, { objective, config, githubRoute }) {
 	if (mode !== "auto") return [mode];
 	let chain;
 	if (parseXStatusUrl(href)) {
-		chain = ["fxtwitter", "keenable", "parallel", "jina"];
+		chain = ["fxtwitter", "keenable", "parallel", "anysearch", "jina"];
 	} else if (isXDomainUrl(href)) {
 		// X/Twitter non-status pages (profiles, search, etc.) always fail or login-gate on local fetch.
-		chain = ["keenable", "parallel", "jina"];
+		chain = ["keenable", "parallel", "anysearch", "jina"];
 	} else if (githubRoute) {
-		chain = ["github", "local", "keenable", "parallel", "jina"];
+		chain = ["github", "local", "keenable", "parallel", "anysearch", "jina"];
 	} else {
 		chain = objective
-			? ["keenable", "parallel", "local", "jina"]
-			: ["local", "keenable", "parallel", "jina"];
+			? ["keenable", "parallel", "local", "anysearch", "jina"]
+			: ["local", "keenable", "parallel", "anysearch", "jina"];
 	}
 	if (config.keys?.tavily) chain.push("tavily");
 	// Paid: last resort, and only when the user gave oh-my-search its own DeepSeek key.
 	if (config.deepseek?.keySource === "explicit") chain.push("deepseek");
 	if (isParallelCoolingDown(config)) {
 		chain = chain.filter((step) => step !== "parallel");
+	}
+	if (isAnysearchCoolingDown(config)) {
+		chain = chain.filter((step) => step !== "anysearch");
 	}
 	return chain;
 }
@@ -330,6 +340,7 @@ async function runFetchStep(step, href, { config, raw, mode, objective, fetchCap
 		const res = await fetchParallel(href, { config, objective, signal });
 		return objective && res.extraction !== "full" ? { ...res, extraction: "excerpt" } : res;
 	}
+	if (step === "anysearch") return fetchAnysearch(href, { config, signal });
 	if (step === "jina") return fetchJina(href, { config, signal });
 	if (step === "tavily") return fetchTavily(href, { config, signal });
 	if (step === "deepseek") return fetchDeepseek(href, { config, signal });
@@ -389,7 +400,7 @@ export async function fetchPage(url, options = {}) {
 	const mode = FETCH_MODE_ALIASES[rawMode];
 	if (!mode) {
 		throw new Error(
-			`Unsupported fetch provider "${options.provider}". Use auto (recommended), local, keenable, parallel, jina, tavily, or deepseek.`,
+			`Unsupported fetch provider "${options.provider}". Use auto (recommended), local, keenable, parallel, anysearch, jina, tavily, or deepseek.`,
 		);
 	}
 

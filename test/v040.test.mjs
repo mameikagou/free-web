@@ -89,7 +89,7 @@ test("package manifests: workspaces, matching versions, only @oh-my-search/core 
 	const read = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), "utf8"));
 	const root = read("package.json");
 	assert.equal(root.name, "oh-my-search");
-	assert.equal(root.version, "0.4.0");
+	assert.match(root.version, /^\d+\.\d+\.\d+$/);
 	assert.deepEqual(root.workspaces, ["packages/*"]);
 	assert.equal(root.dependencies, undefined, "root has no runtime dependencies");
 	for (const bin of ["oh-my-search", "oms", "oh-my-search-mcp"]) assert.ok(root.bin[bin], bin);
@@ -100,11 +100,11 @@ test("package manifests: workspaces, matching versions, only @oh-my-search/core 
 	assert.equal(pkgs.cli.name, "@oh-my-search/cli");
 	assert.equal(pkgs.mcp.name, "@oh-my-search/mcp");
 	for (const [name, pkg] of Object.entries(pkgs)) {
-		assert.equal(pkg.version, "0.4.0", name);
+		assert.equal(pkg.version, root.version, name);
 		assert.equal(pkg.type, "module", name);
 		const deps = Object.keys(pkg.dependencies || {});
 		assert.deepEqual(deps, name === "core" ? [] : ["@oh-my-search/core"], `${name} deps`);
-		if (name !== "core") assert.equal(pkg.dependencies["@oh-my-search/core"], "0.4.0");
+		if (name !== "core") assert.equal(pkg.dependencies["@oh-my-search/core"], root.version);
 		for (const target of Object.values(pkg.bin || {})) assert.ok(fs.existsSync(path.join(ROOT, "packages", name, target)), target);
 	}
 	assert.deepEqual(Object.keys(pkgs.mcp.bin), ["oh-my-search-mcp"], "single bin so `npx -y @oh-my-search/mcp` resolves it");
@@ -124,10 +124,11 @@ test("decoupling: core imports neither CLI nor MCP; CLI never imports MCP; MCP n
 });
 
 test("all entry points run straight from the checkout (no node_modules needed)", () => {
+	const ver = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
 	for (const rel of ["packages/cli/bin/oh-my-search.mjs", "packages/mcp/bin/oh-my-search-mcp.mjs"]) {
 		const r = nodeRun(rel, ["--version"]);
 		assert.equal(r.status, 0, `${rel}: ${r.stderr}`);
-		assert.match(`${r.stdout}${r.stderr}`, /0\.4\.0/, rel);
+		assert.ok(`${r.stdout}${r.stderr}`.includes(ver), rel);
 	}
 	// The loaders resolve the sibling core package first (same revision as the checkout).
 	for (const pkg of ["cli", "mcp"]) {
@@ -570,13 +571,14 @@ test("update --check reports versions without running anything; update runs only
 	const npm = { kind: "npm" };
 	const git = { kind: "git", dir: "/src/oms" };
 
+	const ver = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
 	let r = await captureLog(() => cmdUpdate(["--check"], { checkLatest: async () => "9.9.9", install: npm, run }));
-	assert.match(r.out, /oh-my-search 0\.4\.0/);
+	assert.ok(r.out.includes(`oh-my-search ${ver}`));
 	assert.match(r.out, /latest:\s+9\.9\.9/);
 	assert.match(r.out, /oh-my-search update/);
 	assert.deepEqual(runs, []);
 
-	r = await captureLog(() => cmdUpdate([], { checkLatest: async () => "0.4.0", install: npm, run }));
+	r = await captureLog(() => cmdUpdate([], { checkLatest: async () => ver, install: npm, run }));
 	assert.match(r.out, /up to date/);
 	assert.deepEqual(runs, []);
 

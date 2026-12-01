@@ -80,6 +80,7 @@ export function loadConfig() {
 			keenable: pick("KEENABLE_API_KEY", "keenableApiKey"),
 			parallel: pick("PARALLEL_API_KEY", "parallelApiKey"),
 			exa: pick("EXA_API_KEY", "exaApiKey"),
+			anysearch: pick("ANYSEARCH_API_KEY", "anysearchApiKey"),
 			tavily: pick("TAVILY_API_KEY", "tavilyApiKey"),
 			baidu: pick("BAIDU_API_KEY", "baiduApiKey"),
 			github: String(process.env.GITHUB_TOKEN || process.env.GH_TOKEN || fileCfg.githubToken || "").trim(),
@@ -148,6 +149,19 @@ export const PROVIDER_CATALOG = [
 		freeQuota: "Keyless public MCP (optional EXA_API_KEY switches to REST API & avoids 429)",
 		signupUrl: "https://dashboard.exa.ai/api-keys",
 		note: "Keyless MCP web_search_exa with 429 cooldown; optional EXA_API_KEY uses native REST /search",
+	},
+	{
+		id: "anysearch",
+		aliases: ["as", "anysearch"],
+		defaultGroup: "general",
+		requiresToken: false,
+		supportsSearch: true,
+		supportsFetch: true,
+		envVar: "ANYSEARCH_API_KEY",
+		configKey: "anysearchApiKey",
+		freeQuota: "1,000 req/day free (resets 00:00 UTC; lifts anonymous IP cap)",
+		signupUrl: "https://www.anysearch.com/console/api-keys",
+		note: "Keyless REST /v1/search & /v1/extract with 402/429 cooldown; optional free ANYSEARCH_API_KEY gives 1,000 req/day",
 	},
 	{
 		id: "ddg",
@@ -355,7 +369,7 @@ export function getProviderStatuses(config = loadConfig()) {
 }
 
 export function getDefaultSearchProviders(config = loadConfig()) {
-	const list = ["keenable", "parallel", "exa"];
+	const list = ["keenable", "parallel", "exa", "anysearch"];
 	if (config.keys?.tavily) list.push("tavily");
 	if (config.keys?.baidu) list.push("baidu");
 	if (config.searxng?.endpoint) list.push("searxng");

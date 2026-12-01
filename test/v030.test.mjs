@@ -731,7 +731,7 @@ test("DeepSeek search/fetch: request shape, summary snippets, dates, error hints
 		// authorized: paid reader is the last resort of the auto chain
 		const res = await fetchPage("https://blocked.test/p", { config: authorized, store: freshStore() });
 		assert.equal(res.source, "deepseek");
-		assert.equal(res.fallbacks.length, 4); // local, keenable, parallel, jina failed first
+		assert.equal(res.fallbacks.length, 5); // local, keenable, parallel, anysearch, jina failed first
 
 		// generic env key: never in the auto chain
 		const generic = { ...authorized, deepseek: { keySource: "env-generic" } };

@@ -29,12 +29,15 @@ import { parseWikipediaResponse } from "../packages/core/src/providers/wikipedia
 import { parseSearchQuery, resolveVerticalRoute } from "../packages/core/src/query.mjs";
 
 test("token-based providers stay off by default and auto-enable when keys exist", () => {
-	const emptyCfg = { keys: { keenable: "", parallel: "", tavily: "", baidu: "" }, clientName: "free-web" };
-	assert.deepEqual(getDefaultSearchProviders(emptyCfg), ["keenable", "parallel", "exa"]);
+	const emptyCfg = { keys: { keenable: "", parallel: "", exa: "", anysearch: "", tavily: "", baidu: "" }, clientName: "free-web" };
+	assert.deepEqual(getDefaultSearchProviders(emptyCfg), ["keenable", "parallel", "exa", "anysearch"]);
 
 	const statuses = Object.fromEntries(getProviderStatuses(emptyCfg).map((s) => [s.id, s]));
 	assert.equal(statuses.keenable.status, "on (keyless)");
 	assert.equal(statuses.keenable.inDefaultPool, true);
+	assert.equal(statuses.anysearch.status, "on (keyless)");
+	assert.equal(statuses.anysearch.inDefaultPool, true);
+	assert.equal(statuses.anysearch.signupUrl, "https://www.anysearch.com/console/api-keys");
 	assert.equal(statuses.tavily.status, "off (no token)");
 	assert.equal(statuses.tavily.inDefaultPool, false);
 	assert.equal(statuses.tavily.signupUrl, "https://app.tavily.com/home");
@@ -45,12 +48,13 @@ test("token-based providers stay off by default and auto-enable when keys exist"
 	assert.equal(statuses.v2ex.signupUrl, null);
 
 	const keyedCfg = {
-		keys: { keenable: "dummy-kn", parallel: "", tavily: "dummy-tavily", baidu: "dummy-baidu" },
+		keys: { keenable: "dummy-kn", parallel: "", anysearch: "dummy-as", tavily: "dummy-tavily", baidu: "dummy-baidu" },
 		clientName: "free-web",
 	};
-	assert.deepEqual(getDefaultSearchProviders(keyedCfg), ["keenable", "parallel", "exa", "tavily", "baidu"]);
+	assert.deepEqual(getDefaultSearchProviders(keyedCfg), ["keenable", "parallel", "exa", "anysearch", "tavily", "baidu"]);
 	const keyedStatuses = Object.fromEntries(getProviderStatuses(keyedCfg).map((s) => [s.id, s]));
 	assert.equal(keyedStatuses.keenable.status, "on (keyed)");
+	assert.equal(keyedStatuses.anysearch.status, "on (keyed)");
 	assert.equal(keyedStatuses.tavily.inDefaultPool, true);
 	assert.equal(keyedStatuses.baidu.inDefaultPool, true);
 });
@@ -80,13 +84,14 @@ test("loadConfig reads optional JSON config file cleanly", () => {
 });
 
 test("resolveProviderList supports presets, aliases, and rejects invalid names", () => {
-	const emptyCfg = { keys: { keenable: "", parallel: "", tavily: "", baidu: "" } };
-	assert.deepEqual(resolveProviderList("auto", emptyCfg), ["keenable", "parallel", "exa"]);
-	assert.deepEqual(resolveProviderList("free", emptyCfg), ["keenable", "parallel", "exa"]);
+	const emptyCfg = { keys: { keenable: "", parallel: "", exa: "", anysearch: "", tavily: "", baidu: "" } };
+	assert.deepEqual(resolveProviderList("auto", emptyCfg), ["keenable", "parallel", "exa", "anysearch"]);
+	assert.deepEqual(resolveProviderList("free", emptyCfg), ["keenable", "parallel", "exa", "anysearch"]);
 	assert.deepEqual(resolveProviderList("dual", emptyCfg), ["keenable", "parallel"]);
-	assert.deepEqual(resolveProviderList("kn,pl,sov2ex,hackernews,gh,arxiv,wiki,tvly,qianfan,sxng", emptyCfg), [
+	assert.deepEqual(resolveProviderList("kn,pl,as,sov2ex,hackernews,gh,arxiv,wiki,tvly,qianfan,sxng", emptyCfg), [
 		"keenable",
 		"parallel",
+		"anysearch",
 		"v2ex",
 		"hn",
 		"github",

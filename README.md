@@ -142,7 +142,7 @@ Or run directly from a local clone without global install:
 
 | Package | Path | Entrypoint / Bin | Responsibility |
 | --- | --- | --- | --- |
-| `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API (`searchWeb`, `fetchPage`, `runWebSearch`, `runFetchContent`) | Search routing, quorum merge, BM25 `--objective`, cache, ETag, 15 providers. Zero CLI, zero MCP. |
+| `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API (`search`, `fetchPage`, `runWebSearch`, `runFetchContent`) | Search routing, quorum merge, BM25 `--objective`, cache, ETag, 16 providers. Zero CLI, zero MCP. |
 | `@oh-my-search/cli` | [`packages/cli`](packages/cli) | `oh-my-search`, `oms` | Argument parser, two-level `--help`, terminal formatting, `update [--check]`. Zero MCP imports. |
 | `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp`, `oms-mcp` | Standalone Stdio MCP server (`web_search`, `fetch_content`). Zero CLI imports. |
 | Pi Extension | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | Native Pi agent tool adapter over core. |
@@ -155,11 +155,11 @@ Run `oms providers` or `oms help config` for live status, exact env vars, config
 
 | Category | Providers | Notes |
 | --- | --- | --- |
-| **Zero-Key General Pool** | `keenable`, `exa` (anon), `parallel` (MCP), `ddg` | Enabled out of the box, parallel fan-out + consensus merge |
+| **Zero-Key General Pool** | `keenable`, `exa` (anon), `parallel` (MCP), `anysearch` (anon), `ddg` | Enabled out of the box, parallel fan-out + consensus merge |
 | **Zero-Key Vertical Fast-Path** | `github`, `hn` (Algolia), `arxiv`, `wikipedia`, `v2ex`, `fxtwitter` | Auto-routed on matching `site:` or URL; GitHub supports `ETag 304` + optional `GITHUB_TOKEN` / `OMS_GITHUB_USE_GH_CLI=1` |
-| **Zero-Key Fetch Cascade** | `local`, `keenable`, `parallel`, `jina` | Clean Markdown extraction + GBK/GB18030 decoding + anti-bot fallback |
-| **Optional Free-Tier BYOK** | `exa` (API key), `tavily`, `parallel` (REST), `baidu` | Off until you add a key — boosts recall and avoids anonymous rate limits |
-| **Self-Hosted / Paid Opt-In** | `searxng`, `deepseek` | `searxng` via `SEARXNG_URL`; `deepseek` (paid ¥5/1k) stays opt-in only |
+| **Zero-Key Fetch Cascade** | `local`, `keenable`, `parallel`, `anysearch`, `jina` | Clean Markdown extraction + GBK/GB18030 decoding + anti-bot fallback |
+| **Optional Free-Tier BYOK** | `anysearch` (1k/day), `exa` (API key), `tavily`, `parallel` (REST), `baidu` | Optional free keys lift anonymous caps and boost recall |
+| **Self-Hosted / Paid Opt-In** | `searxng`, `deepseek` | `searxng` via `SEARXNG_ENDPOINT`; `deepseek` (paid ¥5/1k) stays opt-in only |
 
 ---
 
