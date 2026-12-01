@@ -40,7 +40,13 @@ export function decodeResponseBuffer(buf, contentType = "") {
 }
 
 export async function readBodyLimited(response, maxBytes = DEFAULT_MAX_BYTES) {
-	if (!response.body) return "";
+	return (await readBodyLimitedWithMeta(response, maxBytes)).text;
+}
+
+/** Like readBodyLimited, but also reports whether the body hit the byte cap. */
+export async function readBodyLimitedWithMeta(response, maxBytes = DEFAULT_MAX_BYTES) {
+	if (!response.body) return { text: "", truncated: false };
+	let truncated = false;
 	const reader = response.body.getReader();
 	const chunks = [];
 	let total = 0;
@@ -51,6 +57,7 @@ export async function readBodyLimited(response, maxBytes = DEFAULT_MAX_BYTES) {
 			if (done) break;
 			total += value.byteLength;
 			if (total > maxBytes) {
+				truncated = true;
 				const keep = value.subarray(0, Math.max(0, value.byteLength - (total - maxBytes)));
 				if (keep.byteLength > 0) chunks.push(keep);
 				await reader.cancel().catch(() => {});
@@ -63,7 +70,7 @@ export async function readBodyLimited(response, maxBytes = DEFAULT_MAX_BYTES) {
 	}
 
 	const contentType = response.headers?.get?.("content-type") || "";
-	return decodeResponseBuffer(Buffer.concat(chunks), contentType);
+	return { text: decodeResponseBuffer(Buffer.concat(chunks), contentType), truncated };
 }
 
 export async function fetchText(url, options = {}) {
@@ -83,8 +90,8 @@ export async function fetchText(url, options = {}) {
 		...init,
 		signal: mergedSignal,
 	});
-	const body = await readBodyLimited(response, maxBytes);
-	return { response, body };
+	const { text: body, truncated } = await readBodyLimitedWithMeta(response, maxBytes);
+	return { response, body, truncated };
 }
 
 export function parseSseOrJsonRpc(rawText) {
@@ -165,6 +172,12 @@ export function clampText(text, maxChars) {
 	const clean = String(text ?? "").trim();
 	if (clean.length <= maxChars) return clean;
 	return `${clean.slice(0, maxChars)}\n\n[truncated: shown ${maxChars} / ${clean.length} chars]`;
+}
+
+/** Append `-site:` operators for engines that understand them in the query string (DDG, SearXNG). */
+export function appendExcludeSites(query, excludeDomains) {
+	if (!excludeDomains?.length) return query;
+	return `${query} ${excludeDomains.map((d) => `-site:${d}`).join(" ")}`;
 }
 
 export function buildDomainQuery(query, domains) {

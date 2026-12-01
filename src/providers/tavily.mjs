@@ -25,7 +25,7 @@ export function parseTavilySearchResponse(parsed) {
 }
 
 export async function searchTavily(query, opts) {
-	const { config, num = 8, domains, recency, signal } = opts;
+	const { config, num = 8, domains, excludeDomains, recency, signal } = opts;
 	const apiKey = requireTavilyKey(config);
 
 	const body = {
@@ -34,6 +34,7 @@ export async function searchTavily(query, opts) {
 		search_depth: "basic",
 	};
 	if (domains?.length) body.include_domains = domains;
+	if (excludeDomains?.length) body.exclude_domains = excludeDomains;
 	if (recency) body.time_range = recency;
 
 	const { response, body: raw } = await fetchText(`${TAVILY_ORIGIN}/search`, {

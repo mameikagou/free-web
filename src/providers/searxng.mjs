@@ -1,4 +1,4 @@
-import { buildDomainQuery, fetchText, normalizeDateTag } from "../http.mjs";
+import { appendExcludeSites, buildDomainQuery, fetchText, normalizeDateTag } from "../http.mjs";
 
 export function parseSearxngResponse(parsed) {
 	return (parsed?.results || [])
@@ -17,7 +17,7 @@ export function parseSearxngResponse(parsed) {
 }
 
 export async function searchSearxng(query, opts) {
-	const { config, num = 8, domains, recency, signal } = opts;
+	const { config, num = 8, domains, excludeDomains, recency, signal } = opts;
 	const endpoint = config?.searxng?.endpoint;
 	if (!endpoint) {
 		throw new Error(
@@ -26,7 +26,7 @@ export async function searchSearxng(query, opts) {
 	}
 
 	const url = new URL("/search", endpoint.endsWith("/") ? endpoint : `${endpoint}/`);
-	url.searchParams.set("q", buildDomainQuery(query, domains));
+	url.searchParams.set("q", appendExcludeSites(buildDomainQuery(query, domains), excludeDomains));
 	url.searchParams.set("format", "json");
 	url.searchParams.set("safesearch", "0");
 	if (recency && ["day", "week", "month", "year"].includes(recency)) {

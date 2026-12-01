@@ -31,7 +31,8 @@ export function parseArxivAtomXml(xml) {
 		const url = rawId.replace(/^http:\/\//i, "https://");
 		const arxivId = url.match(/\/abs\/([^/?#]+)/)?.[1] || "";
 		const summary = tagValue(entry, "summary").slice(0, 600);
-		const published = normalizeDateTag(tagValue(entry, "published") || tagValue(entry, "updated"));
+		const published = normalizeDateTag(tagValue(entry, "published"));
+		const updated = normalizeDateTag(tagValue(entry, "updated"));
 
 		const authors = [...entry.matchAll(/<author>[\s\S]*?<name>([\s\S]*?)<\/name>[\s\S]*?<\/author>/gi)]
 			.map((m) => decodeXmlEntities(m[1]))
@@ -49,6 +50,7 @@ export function parseArxivAtomXml(xml) {
 			url,
 			snippet: [meta.length ? `[${meta.join(" · ")}]` : "", summary].filter(Boolean).join(" ").slice(0, 800),
 			publishedAt: published,
+			updatedAt: updated && updated !== published ? updated : undefined,
 			sources: ["arxiv"],
 		});
 	}

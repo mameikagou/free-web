@@ -1,4 +1,5 @@
 import { fetchText, normalizeDateTag, recencyToIsoDate } from "../http.mjs";
+import { resolveGithubToken } from "./github-fetch.mjs";
 
 const GH_REPOS_URL = "https://api.github.com/search/repositories";
 const GH_ISSUES_URL = "https://api.github.com/search/issues";
@@ -34,7 +35,9 @@ export function parseGithubReposResponse(parsed) {
 				title: r.full_name || r.name || r.html_url,
 				url: r.html_url,
 				snippet: [meta.length ? `[repo · ${meta.join(" · ")}]` : "[repo]", desc].filter(Boolean).join(" "),
-				publishedAt: normalizeDateTag(r.pushed_at || r.updated_at),
+				// Repos have no publication date; pushed_at is "last activity".
+				publishedAt: "",
+				updatedAt: normalizeDateTag(r.pushed_at || r.updated_at) || undefined,
 				sources: ["github"],
 			};
 		})
@@ -54,14 +57,15 @@ export function parseGithubIssuesResponse(parsed) {
 				title: `${repo ? `${repo}#${item.number}: ` : ""}${String(item.title || "").trim()}`.trim(),
 				url: item.html_url,
 				snippet: [`[${meta.join(" · ")}]`, body].filter(Boolean).join(" "),
-				publishedAt: normalizeDateTag(item.updated_at || item.created_at),
+				publishedAt: normalizeDateTag(item.created_at),
+				updatedAt: normalizeDateTag(item.updated_at) || undefined,
 				sources: ["github"],
 			};
 		})
 		.filter(Boolean);
 }
 
-async function fetchGithubSearch(endpoint, q, perPage, config, signal) {
+async function fetchGithubSearch(endpoint, q, perPage, config, signal, token) {
 	const url = new URL(endpoint);
 	url.searchParams.set("q", q);
 	url.searchParams.set("per_page", String(Math.max(1, Math.min(20, perPage))));
@@ -71,8 +75,8 @@ async function fetchGithubSearch(endpoint, q, perPage, config, signal) {
 		"user-agent": config?.clientName || "free-web/0.1",
 		"x-github-api-version": "2022-11-28",
 	};
-	if (config?.keys?.github) {
-		headers.authorization = `Bearer ${config.keys.github}`;
+	if (token) {
+		headers.authorization = `Bearer ${token}`;
 	}
 
 	const { response, body } = await fetchText(url.href, {
@@ -82,7 +86,7 @@ async function fetchGithubSearch(endpoint, q, perPage, config, signal) {
 		signal,
 	});
 	if (response.status === 403 || response.status === 429) {
-		throw new Error("GitHub API rate limit reached (set GITHUB_TOKEN for 30 req/min)");
+		throw new Error("GitHub search rate limit reached (set GITHUB_TOKEN, or FREE_WEB_GITHUB_USE_GH_CLI=1 to reuse a gh login, for 30 req/min)");
 	}
 	if (!response.ok) {
 		throw new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
@@ -94,12 +98,13 @@ export async function searchGithub(query, opts) {
 	const { config, num = 8, recency, rawQuery, signal } = opts;
 	const repoScope = extractGithubRepoScope(rawQuery);
 	const afterDate = recencyToIsoDate(recency);
+	const { token } = await resolveGithubToken(config);
 
 	// When scoped to a specific repo (e.g. site:github.com/owner/repo), search issues/PRs directly.
 	if (repoScope) {
 		const parts = [query, `repo:${repoScope}`];
 		if (afterDate) parts.push(`updated:>=${afterDate}`);
-		const issueData = await fetchGithubSearch(GH_ISSUES_URL, parts.filter(Boolean).join(" "), num, config, signal);
+		const issueData = await fetchGithubSearch(GH_ISSUES_URL, parts.filter(Boolean).join(" "), num, config, signal, token);
 		return { provider: "github", hits: parseGithubIssuesResponse(issueData).slice(0, num) };
 	}
 
@@ -108,8 +113,8 @@ export async function searchGithub(query, opts) {
 	const half = Math.max(3, Math.ceil(num * 0.6));
 
 	const [reposRes, issuesRes] = await Promise.allSettled([
-		fetchGithubSearch(GH_REPOS_URL, repoQ, half, config, signal),
-		fetchGithubSearch(GH_ISSUES_URL, issueQ, half, config, signal),
+		fetchGithubSearch(GH_REPOS_URL, repoQ, half, config, signal, token),
+		fetchGithubSearch(GH_ISSUES_URL, issueQ, half, config, signal, token),
 	]);
 
 	const repoHits = reposRes.status === "fulfilled" ? parseGithubReposResponse(reposRes.value) : [];

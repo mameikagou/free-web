@@ -7,6 +7,7 @@
  */
 
 const SITE_TOKEN_RE = /(?:^|\s)site:([^\s)"']+)/gi;
+const EXCLUDE_SITE_TOKEN_RE = /(?:^|\s)-site:([^\s)"']+)/gi;
 
 const VERTICAL_ROUTES = [
 	{ domain: "v2ex.com", provider: "v2ex" },
@@ -30,11 +31,19 @@ export function matchesDomain(host, targetDomain) {
 	return Boolean(h && t && (h === t || h.endsWith(`.${t}`)));
 }
 
-export function parseSearchQuery(rawQuery, explicitDomains) {
+export function parseSearchQuery(rawQuery, explicitDomains, explicitExcludeDomains) {
 	const input = String(rawQuery || "").trim();
 	const foundHosts = [];
+	const foundExcludes = [];
 
 	const stripped = input
+		.replace(EXCLUDE_SITE_TOKEN_RE, (_match, rawTarget) => {
+			const host = normalizeHost(rawTarget);
+			if (host && !foundExcludes.includes(host)) {
+				foundExcludes.push(host);
+			}
+			return " ";
+		})
 		.replace(SITE_TOKEN_RE, (_match, rawTarget) => {
 			const host = normalizeHost(rawTarget);
 			if (host && !foundHosts.includes(host)) {
@@ -47,19 +56,44 @@ export function parseSearchQuery(rawQuery, explicitDomains) {
 		.trim();
 
 	const mergedDomains = [];
+	const mergedExcludes = [];
+	const pushExclude = (d) => {
+		const host = normalizeHost(String(d || "").replace(/^-+/, ""));
+		if (host && !mergedExcludes.includes(host)) mergedExcludes.push(host);
+	};
 	for (const d of [...(explicitDomains || []), ...foundHosts]) {
+		// `-csdn.net` inside an explicit domain list means "exclude" (Pi domainFilter convention)
+		if (String(d || "").trim().startsWith("-")) {
+			pushExclude(d);
+			continue;
+		}
 		const host = normalizeHost(d);
 		if (host && !mergedDomains.includes(host)) {
 			mergedDomains.push(host);
 		}
 	}
+	for (const d of [...(explicitExcludeDomains || []), ...foundExcludes]) pushExclude(d);
 
+	const hadDirectives = foundHosts.length > 0 || foundExcludes.length > 0;
 	return {
 		rawQuery: input,
-		cleanQuery: foundHosts.length > 0 ? stripped : input,
+		cleanQuery: hadDirectives ? stripped : input,
 		domains: mergedDomains.length ? mergedDomains : undefined,
+		excludeDomains: mergedExcludes.length ? mergedExcludes : undefined,
 		inlineSites: foundHosts,
 	};
+}
+
+/** True when `url`'s host matches any domain in `domains` (subdomains included). */
+export function urlMatchesAnyDomain(url, domains) {
+	if (!domains?.length) return false;
+	let host = "";
+	try {
+		host = new URL(String(url || "").trim()).hostname;
+	} catch {
+		return false;
+	}
+	return domains.some((d) => matchesDomain(host, d));
 }
 
 /**

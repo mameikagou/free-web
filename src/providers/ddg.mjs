@@ -1,13 +1,13 @@
 import { parseDdgHtml } from "../html.mjs";
-import { buildDomainQuery, fetchText, USER_AGENT } from "../http.mjs";
+import { appendExcludeSites, buildDomainQuery, fetchText, USER_AGENT } from "../http.mjs";
 
 const DDG_SEARCH_URL = "https://html.duckduckgo.com/html/";
 const RECENCY_TO_DF = { day: "d", week: "w", month: "m", year: "y" };
 
 export async function searchDdg(query, opts) {
-	const { num = 8, domains, recency, signal } = opts;
+	const { num = 8, domains, excludeDomains, recency, signal } = opts;
 	const url = new URL(DDG_SEARCH_URL);
-	url.searchParams.set("q", buildDomainQuery(query, domains));
+	url.searchParams.set("q", appendExcludeSites(buildDomainQuery(query, domains), excludeDomains));
 	if (recency && RECENCY_TO_DF[recency]) {
 		url.searchParams.set("df", RECENCY_TO_DF[recency]);
 	}

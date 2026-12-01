@@ -28,6 +28,11 @@ export function loadConfig() {
 
 	const pick = (envName, cfgKey) =>
 		String(process.env[envName] || fileCfg[cfgKey] || "").trim();
+	// DeepSeek is paid: only a free-web-specific key authorizes default use; a generic DEEPSEEK_API_KEY
+	// (often present for LLM work) is honored on demand only (explicit --provider deepseek).
+	const deepseekExplicit = pick("FREE_WEB_DEEPSEEK_API_KEY", "deepseekApiKey");
+	const deepseekGeneric = String(process.env.DEEPSEEK_API_KEY || "").trim();
+	const truthy = (v) => v === true || ["1", "true", "yes", "on"].includes(String(v ?? "").trim().toLowerCase());
 
 	return {
 		keys: {
@@ -36,8 +41,17 @@ export function loadConfig() {
 			exa: pick("EXA_API_KEY", "exaApiKey"),
 			tavily: pick("TAVILY_API_KEY", "tavilyApiKey"),
 			baidu: pick("BAIDU_API_KEY", "baiduApiKey"),
-			github: pick("GITHUB_TOKEN", "githubToken"),
+			github: String(process.env.GITHUB_TOKEN || process.env.GH_TOKEN || fileCfg.githubToken || "").trim(),
 			jina: pick("JINA_API_KEY", "jinaApiKey"),
+			deepseek: deepseekExplicit || deepseekGeneric,
+		},
+		deepseek: {
+			// "explicit" = joins the default search pool + fetch fallback chain; "env-generic" = on demand only.
+			keySource: deepseekExplicit ? "explicit" : deepseekGeneric ? "env-generic" : "",
+		},
+		github: {
+			// Opt-in only: never read `gh auth token` unless explicitly enabled.
+			useGhCli: truthy(process.env.FREE_WEB_GITHUB_USE_GH_CLI) || truthy(fileCfg.githubUseGhCli),
 		},
 		searxng: {
 			endpoint: pick("SEARXNG_ENDPOINT", "searxngEndpoint"),
@@ -134,12 +148,12 @@ export const PROVIDER_CATALOG = [
 		defaultGroup: "on-demand",
 		requiresToken: false,
 		supportsSearch: true,
-		supportsFetch: false,
+		supportsFetch: true,
 		envVar: "GITHUB_TOKEN",
 		configKey: "githubToken",
-		freeQuota: "Keyless 10 req/min (30 req/min with GITHUB_TOKEN)",
+		freeQuota: "Keyless: search 10 req/min, REST 60 req/h (GITHUB_TOKEN/GH_TOKEN: 30/min, 5,000/h)",
 		signupUrl: null,
-		note: "Keyless GitHub repo & issue/PR search (auto-routed on site:github.com, supports site:github.com/owner/repo)",
+		note: "Keyless GitHub repo & issue/PR search (auto-routed on site:github.com) + structured fetch of issue/PR/release/blob URLs (auto). Reuse a local `gh` login only via FREE_WEB_GITHUB_USE_GH_CLI=1 (off by default)",
 	},
 	{
 		id: "arxiv",
@@ -220,6 +234,20 @@ export const PROVIDER_CATALOG = [
 		note: "OFF by default. Auto-enabled when BAIDU_API_KEY is set (Baidu Qianfan v2, 1,500 req/mo free)",
 	},
 	{
+		id: "deepseek",
+		aliases: ["deepseek", "ds"],
+		defaultGroup: "paid-opt-in",
+		requiresToken: true,
+		paid: true,
+		supportsSearch: true,
+		supportsFetch: true,
+		envVar: "FREE_WEB_DEEPSEEK_API_KEY",
+		configKey: "deepseekApiKey",
+		freeQuota: "paid: ¥5 / 1k successful requests (no free tier; shares the DeepSeek chat balance)",
+		signupUrl: "https://platform.deepseek.com/api_keys",
+		note: "PAID. Joins auto only with FREE_WEB_DEEPSEEK_API_KEY / deepseekApiKey; a generic DEEPSEEK_API_KEY is used only with an explicit --provider deepseek",
+	},
+	{
 		id: "searxng",
 		aliases: ["searxng", "sxng"],
 		defaultGroup: "opt-in-endpoint",
@@ -253,6 +281,10 @@ export function getProviderStatuses(config = loadConfig()) {
 			const hasEndpoint = Boolean(config.searxng?.endpoint);
 			status = hasEndpoint ? "on (configured)" : "off (no endpoint)";
 			inDefaultPool = hasEndpoint;
+		} else if (p.defaultGroup === "paid-opt-in") {
+			const src = config.deepseek?.keySource;
+			status = src === "explicit" ? "on (paid key)" : src === "env-generic" ? "on-demand (env key)" : "off (paid, no key)";
+			inDefaultPool = src === "explicit";
 		} else if (hasKey) {
 			status = "on (key configured)";
 			inDefaultPool = true;
@@ -269,6 +301,7 @@ export function getProviderStatuses(config = loadConfig()) {
 			envVar: p.envVar,
 			configKey: p.configKey,
 			freeQuota: p.freeQuota,
+			paid: Boolean(p.paid),
 			signupUrl: p.signupUrl,
 			note: p.note,
 		};
@@ -280,5 +313,6 @@ export function getDefaultSearchProviders(config = loadConfig()) {
 	if (config.keys?.tavily) list.push("tavily");
 	if (config.keys?.baidu) list.push("baidu");
 	if (config.searxng?.endpoint) list.push("searxng");
+	if (config.deepseek?.keySource === "explicit") list.push("deepseek");
 	return list;
 }

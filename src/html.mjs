@@ -30,6 +30,26 @@ export function decodeHtmlEntities(input) {
 	});
 }
 
+// Whitelisted presentational tags that leak into search snippets (highlight spans, <em>, <br>...).
+// Anything else (e.g. `Vec<T>`, a literal `<script>` discussion) is left untouched.
+const SNIPPET_BLOCK_TAG_RE = /<\/?(?:p|br|div|li|ul|ol|hr)\b[^<>]*\/?>/gi;
+const SNIPPET_INLINE_TAG_RE = /<\/?(?:span|em|strong|b|i|u|a|font|mark|code|small|sup|sub|hl|highlight)\b[^<>]*\/?>/gi;
+
+/**
+ * Clean a search snippet/title: decode (possibly double-escaped) HTML entities and
+ * strip a whitelist of presentational tags. At most two decode+strip rounds.
+ */
+export function cleanSnippet(input) {
+	let out = String(input ?? "");
+	for (let round = 0; round < 2; round++) {
+		if (!/[&<]/.test(out)) break;
+		out = decodeHtmlEntities(out)
+			.replace(SNIPPET_BLOCK_TAG_RE, " ")
+			.replace(SNIPPET_INLINE_TAG_RE, "");
+	}
+	return out.replace(/\s+/g, " ").trim();
+}
+
 function stripTags(html) {
 	return decodeHtmlEntities(String(html || "").replace(/<[^>]+>/g, " "))
 		.replace(/\s+/g, " ")

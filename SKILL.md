@@ -7,46 +7,30 @@ description: Zero-dependency multi-source web search and clean page extraction C
 
 Use the `free-web` CLI for fast web search and clean page extraction.
 
-## Commands
+## Core usage
 
-- **Multi-source search (default keyless pool + any configured token/self-hosted providers)**:
-  ```bash
-  free-web search "<query>" [-n 10] [--provider auto|free|dual|keenable|parallel|exa|v2ex|hn|github|arxiv|wiki|ddg|tavily|baidu|searxng] [--domain d1,d2] [--recency day|week|month|year] [--json]
-  ```
-- **Clean page fetch (local HTML-to-Markdown -> automatic Keenable/Parallel/Jina fallback; `x.com`/`twitter.com` auto-routed via FxTwitter)**:
-  ```bash
-  free-web fetch "<url>" [--max-chars 12000] [--objective "<what to extract>"] [--provider auto|local|fxtwitter|keenable|parallel|jina|tavily] [--json]
-  ```
-- **Inspect active vs disabled providers**:
-  ```bash
-  free-web providers
-  ```
+```bash
+free-web search "<query>"                 # keyless multi-source search, consensus-first
+free-web search <words> -site:csdn.net    # site: restricts / -site: excludes; flags & error codes can be searched unquoted
+free-web fetch "<url>"                    # clean Markdown; footer shows total length + next --offset
+free-web fetch "<url>" --offset <n>       # continue a long page (served from a 10-minute local cache)
+free-web fetch "<url>" --objective "<q>"  # only the passages relevant to <q> (output says if not applied)
+free-web providers                        # what is active, quotas, env var names, signup links
+```
 
-## Tips
+Flags and settings live in the CLI, not here — don't guess them from memory: **`free-web --help`** (overview) → **`free-web <command> --help`** (that command's flags) → **`free-web help config`** (every env var, config key, quota and signup link).
 
-- Default `free-web search` runs `keenable + parallel + exa` concurrently (plus `tavily`/`baidu`/`searxng` automatically if configured) and ranks multi-source consensus hits first.
-- Inline `site:` directives are automatically extracted and routed to dedicated keyless vertical indexes (`site:news.ycombinator.com` -> `hn`, `site:v2ex.com` -> `v2ex`, `site:github.com` / `site:github.com/owner/repo` -> `github`, `site:arxiv.org` -> `arxiv`, `site:wikipedia.org` -> `wikipedia`) with automatic fallback to the general pool.
-- `free-web fetch` on `x.com` / `twitter.com` status URLs automatically reads the tweet (plus quoted tweet & media) via keyless FxTwitter; JS-heavy or Cloudflare-gated pages automatically fall back through Keenable -> Parallel -> Jina Reader (`r.jina.ai`).
-- Pass `--objective "<question>"` to `free-web fetch` on large documentation pages to extract only the relevant sections and save context tokens.
+## Principles
 
-## Guiding the User to Add Optional Free-Tier Tokens
+- **Leave `--provider` unset (auto).** Search pools and fetch routes are automatic: X/Twitter posts, GitHub issue/PR/release/file URLs (structured state, latest comments & commits, maintainer tags; `#L10-L40` anchors on file URLs), JS-heavy pages. Override only to troubleshoot a failing page.
+- **Trust the pagination footer.** `[free-web: chars a–b of N · next: --offset X]` is the real document length; "source text truncated upstream" means the rest is genuinely unavailable from that reader.
+- **Time-sensitive questions:** add `--recency day|week|month` and check the dates shown next to each hit (`published`, `updated …`).
+- **GitHub API quota:** anonymous is 60 req/h. `gh auth token` is **never read by default**; suggest `GITHUB_TOKEN`, or `FREE_WEB_GITHUB_USE_GH_CLI=1` to reuse an existing `gh` login, if the user hits GitHub quota messages.
 
-`free-web` works out of the box without any keys — **never block a normal search to ask for tokens**.
-However, **proactively offer to help the user claim free API keys** when any of these happen:
+## Optional keys
 
-1. **First-time setup / onboarding** (when you install `free-web` or run `free-web providers` and see `tavily`/`baidu` off or `keenable`/`parallel` keyless) — mention it once briefly as an optional upgrade, and respect if the user wants to stay keyless.
-2. **Repeated anonymous `429` rate limits** on `parallel` or `keenable` (common on shared/proxy IPs).
-3. **Weak recall on Chinese forums / long-tail queries** (recommend `baidu` for Baidu/Tieba/Chinese forums and `tavily` for broader web search & extraction).
+free-web works without keys — **never block a search to ask for one**. Offer once, briefly, when the user is onboarding, keeps hitting anonymous `429`s, or gets weak recall on Chinese / long-tail queries. Show them `free-web providers` and `free-web help config` (signup links, env var / config key names). Keys go in their shell profile or `~/.config/free-web/config.json` (mode `0600`); use a private secret-input tool if your harness has one, never echo keys back or commit them, then re-run `free-web providers` to confirm.
 
-When guiding the user, share the exact free-tier signup links so they can grab keys in 1–2 minutes:
+**DeepSeek is paid** (¥5 / 1k requests, no free tier): only enable it (`FREE_WEB_DEEPSEEK_API_KEY`) when the user explicitly asks. A generic `DEEPSEEK_API_KEY` is never used unless you pass `--provider deepseek`.
 
-| Provider | Free Tier | Best For | Signup / Key Page | Config Key / Env Var |
-| --- | --- | --- | --- | --- |
-| **Tavily** | 1,000 credits/mo | Extra search recall + JS-heavy page fetch | https://app.tavily.com/home | `tavilyApiKey` / `TAVILY_API_KEY` |
-| **Baidu Qianfan** | 1,500 req/mo | Chinese forums, Tieba, domestic sites | https://console.bce.baidu.com/iam/#/iam/apikey/list | `baiduApiKey` / `BAIDU_API_KEY` |
-| **Keenable** | 100,000 req/mo | Lifts 1,000/h/IP shared limit | https://app.keenable.ai/console | `keenableApiKey` / `KEENABLE_API_KEY` |
-| **Parallel** | 5,000 req/mo | Lifts anonymous MCP `429` cooldowns | https://platform.parallel.ai/ | `parallelApiKey` / `PARALLEL_API_KEY` |
-
-How to help them save the keys safely:
-- Prefer telling the user to save keys directly into `~/.config/free-web/config.json` (with `chmod 600`) or their shell profile, OR use your harness's private secret-input tool if available (avoid asking them to paste raw secrets in chat unless they prefer you to write the file for them).
-- If the user provides keys and asks you to configure them, merge them into `~/.config/free-web/config.json` (mode `0600`), never print the raw keys back or commit them to git, then run `free-web providers` to confirm the new providers show as `on`.
+If stderr shows `[free-web] vX is available`, tell the user and run the printed update command only with their consent.

@@ -158,7 +158,7 @@ export function filterExaByDomains(hits, domains) {
 }
 
 async function searchExaRest(query, opts) {
-	const { config, num = 8, domains, recency, maxSnippet = 600, signal } = opts;
+	const { config, num = 8, domains, excludeDomains, recency, maxSnippet = 600, signal } = opts;
 	const payload = {
 		query,
 		numResults: num,
@@ -168,6 +168,7 @@ async function searchExaRest(query, opts) {
 		},
 	};
 	if (domains?.length) payload.includeDomains = domains;
+	else if (excludeDomains?.length) payload.excludeDomains = excludeDomains;
 	const startDate = recencyToIsoDate(recency);
 	if (startDate) payload.startPublishedDate = `${startDate}T00:00:00.000Z`;
 

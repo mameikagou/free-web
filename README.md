@@ -6,7 +6,7 @@ A minimal, **zero-dependency** Node.js CLI & library that aggregates free web se
 
 - **Zero dependencies** — pure Node.js ESM (`node >= 20`, no `node_modules`).
 - **Works out of the box** — no API keys, no accounts, no setup needed.
-- **Token providers stay OFF by default** — optional free-tier APIs (`tavily`, `baidu`) only activate when you set their token.
+- **Token providers stay OFF by default** — optional free-tier APIs (`tavily`, `baidu`) only activate when you set their token. The paid `deepseek` tools API never joins by default unless you give free-web its own key.
 - **Consensus-first merging + soft quorum** — fires providers concurrently, ranks cross-confirmed URLs first, and never hangs on one slow upstream.
 - **Built for both humans and AI agents** — compact Markdown by default, `--json` for scripts, plus a drop-in [`SKILL.md`](./SKILL.md).
 
@@ -45,7 +45,7 @@ node free-web/bin/free-web.mjs search "TypeScript 5.8 release notes"
 | **`ddg`** | Fallback | None | Search | DuckDuckGo HTML fallback — only invoked automatically if all primary sources fail, or via `--provider ddg`. |
 | **`v2ex`** | On-demand | None | Search | Keyless SOV2EX search for V2EX topics & reply highlights (auto-routed on `site:v2ex.com` / `--domain v2ex.com`, or `--provider v2ex`). |
 | **`hn`** | On-demand | None | Search | Keyless Hacker News Algolia search for stories & comments (auto-routed on `site:news.ycombinator.com`, or `--provider hn`). |
-| **`github`** | On-demand | None | Search | Keyless GitHub repo & issue/PR search (auto-routed on `site:github.com` & `site:github.com/owner/repo`; optional `GITHUB_TOKEN` lifts 10 -> 30 req/min). |
+| **`github`** | On-demand / Auto-fetch | None | Search + Fetch | Keyless repo & issue/PR search (auto-routed on `site:github.com[/owner/repo]`); `fetch` on issue/PR/release/file URLs returns structured state, latest comments & commits (anonymous REST: 60 req/h; `GITHUB_TOKEN` → 5,000/h). |
 | **`arxiv`** | On-demand | None | Search | Keyless arXiv paper search with authors & PDF links (auto-routed on `site:arxiv.org`, or `--provider arxiv`). |
 | **`wikipedia`** | On-demand | None | Search | Keyless Wikipedia search with auto EN/ZH detection (auto-routed on `site:wikipedia.org`, or `--provider wiki`). |
 | **`fxtwitter`** | Auto-fetch | None | Fetch | Keyless X/Twitter post reader (auto-used by `fetch` on `x.com` / `twitter.com` status URLs). |
@@ -53,6 +53,7 @@ node free-web/bin/free-web.mjs search "TypeScript 5.8 release notes"
 | **`tavily`** | **OFF** | `TAVILY_API_KEY` | Search + Fetch | Auto-joins default pool once token is set (1,000 free credits/mo). |
 | **`baidu`** | **OFF** | `BAIDU_API_KEY` | Search | Baidu Qianfan v2 AI Search — auto-joins default pool once token is set (1,500 free req/mo, strong on Chinese forums & Tieba). |
 | **`searxng`** | **OFF** | `SEARXNG_ENDPOINT` | Search | Self-hosted SearXNG JSON API — auto-joins default pool once endpoint is configured (optional Bearer or Basic auth). |
+| **`deepseek`** | **OFF (paid)** | `FREE_WEB_DEEPSEEK_API_KEY` | Search + Fetch | DeepSeek tools API, **¥5 / 1k requests, no free tier**. A generic `DEEPSEEK_API_KEY` only enables explicit `--provider deepseek`; the dedicated key (or `deepseekApiKey` in config) adds it to the default pool and fetch fallback. |
 
 Check what is currently active on your machine:
 
@@ -62,65 +63,32 @@ free-web providers
 
 ## Usage
 
-### Search
+> The complete, always-current list of flags and environment variables lives in `free-web --help` → `free-web <command> --help` → `free-web help config` (all env vars / config keys); provider status, quotas and signup links in `free-web providers`. This README only covers the essentials.
 
 ```bash
-# Default: all keyless general sources (+ any configured token sources)
+# Search: keyless multi-source pool, consensus-first ranking
 free-web search "NVIDIA Q3 FY27 earnings"
+free-web search "site:v2ex.com Claude Code"            # site: auto-routes to vertical indexes
+free-web search vite hmr not working -site:csdn.net    # -site: excludes; CLI flags/error codes can be searched unquoted
+free-web search "CVE advisory" --recency week --json
 
-# Force strictly keyless providers even if tokens are configured
-free-web search "rust async traits" --provider free
-
-# Inline site: auto-routes to dedicated vertical indexes (HN / V2EX) in ~0.3s
-free-web search "site:news.ycombinator.com antigravity"
-free-web search "site:v2ex.com Claude Code"
-
-# Domain & recency filters + JSON output
-free-web search "CVE advisory" --domain github.com,nvd.nist.gov --recency week -n 8 --json
+# Fetch: clean Markdown, routing is automatic (leave --provider unset)
+free-web fetch "https://example.com/long-article"                  # footer shows total length + next --offset
+free-web fetch "https://example.com/long-article" --offset 12000   # served from the 10-minute local cache
+free-web fetch "https://github.com/owner/repo/pull/123"            # state, latest comments/commits, maintainer tags
+free-web fetch "https://github.com/owner/repo/blob/main/src/x.ts#L10-L40"
+free-web fetch "https://docs.example.com/api" --objective "rate limits and auth headers"
 ```
 
-### Fetch
+Principles:
 
-```bash
-# Auto chain: local HTML-to-Markdown -> Keenable fetch -> Parallel fetch (-> Tavily if keyed)
-free-web fetch "https://example.com/article"
+- **Default to `auto`.** Search pools and fetch routes (X/Twitter posts, GitHub issues/PRs/releases/files, JS-heavy pages) are picked automatically; `--provider` is for troubleshooting.
+- **Pagination is honest.** The fetch footer (and `--json` fields `totalChars` / `offset` / `nextOffset` / `hasMore` / `upstreamTruncated`) tells you exactly how much text exists and where to continue.
+- **Update hint.** At most once a day a detached background check reads the latest `package.json` from GitHub; when a newer version exists, one line on stderr tells you how to update. It never blocks a command; disable with `FREE_WEB_NO_UPDATE_CHECK=1`.
+- **Keys are optional.** Everything works keyless. Add free-tier keys (env vars or `~/.config/free-web/config.json`, mode `0600`) only to lift rate limits or add sources — `free-web providers` lists the env var names and signup pages.
+- **GitHub credentials are never read implicitly.** Set `GITHUB_TOKEN` for 5,000 req/h, or `FREE_WEB_GITHUB_USE_GH_CLI=1` to reuse an existing `gh auth login` (off by default; `gh auth token` is not invoked otherwise).
 
-# Targeted extraction (great for long docs & saving agent context)
-free-web fetch "https://docs.example.com/api" --objective "rate limits and auth headers" --max-chars 8000
-```
-
-### Optional Configuration (Tokens)
-
-Leave everything unconfigured for pure keyless mode. Whenever you want to enable optional free-tier providers or lift keyless rate limits, grab free keys from any of the consoles below:
-
-| Provider | Free Tier | Best For | Signup Page | Env Var / `config.json` Key |
-| --- | --- | --- | --- | --- |
-| **Tavily** | 1,000 credits/mo | Extra search recall + JS-heavy page fetch | https://app.tavily.com/home | `TAVILY_API_KEY` / `tavilyApiKey` |
-| **Baidu Qianfan** | 1,500 req/mo | Chinese forums, Tieba, domestic sites | https://console.bce.baidu.com/iam/#/iam/apikey/list | `BAIDU_API_KEY` / `baiduApiKey` |
-| **Keenable** | 100,000 req/mo | Lifts shared 1,000/h/IP limit | https://app.keenable.ai/console | `KEENABLE_API_KEY` / `keenableApiKey` |
-| **Parallel** | 5,000 req/mo | Lifts anonymous MCP `429` cooldowns | https://platform.parallel.ai/ | `PARALLEL_API_KEY` / `parallelApiKey` |
-
-> Tip for AI agents: [`SKILL.md`](./SKILL.md) includes agent onboarding guidance so your agent can point you to these free-tier pages when setting up `free-web`, hitting anonymous `429` limits, or needing deeper Chinese/long-tail recall.
-
-Either export env vars:
-
-```bash
-export TAVILY_API_KEY="tvly-..."
-export BAIDU_API_KEY="bce-v3/..."
-export KEENABLE_API_KEY="..."
-export PARALLEL_API_KEY="..."
-```
-
-or create `~/.config/free-web/config.json`:
-
-```json
-{
-  "tavilyApiKey": "tvly-...",
-  "baiduApiKey": "bce-v3/...",
-  "keenableApiKey": "",
-  "parallelApiKey": ""
-}
-```
+> Tip for AI agents: [`SKILL.md`](./SKILL.md) includes onboarding guidance for optional free-tier keys.
 
 ### Proxy Support
 
@@ -135,29 +103,28 @@ const res = await search("WebAssembly component model", { num: 6, recency: "mont
 console.log(res.providers, res.hits);
 
 const page = await fetchPage(res.hits[0].url, { maxChars: 6000 });
-console.log(page.title, page.source, page.content);
+console.log(page.title, page.source, page.content, page.totalChars, page.nextOffset);
+// next window (served from cache): fetchPage(url, { maxChars: 6000, offset: page.nextOffset })
 ```
 
 ## Architecture
 
-Intentionally small (~10 files, zero runtime dependencies):
+Intentionally small, zero runtime dependencies:
 
 ```text
-bin/free-web.mjs         CLI parser, proxy bootstrap, Markdown/JSON formatting
+bin/free-web.mjs         CLI (per-subcommand arg parsing, Markdown/JSON output, proxy bootstrap)
+integrations/pi/         Pi extension (web_search / fetch_content) — symlink into your Pi extensions dir
 src/
-├── index.mjs            Orchestration: search(), fetchPage(), provider resolution
+├── index.mjs            search(), fetchPage(), provider resolution, hit post-processing
+├── cache.mjs            10-minute two-tier page cache (memory LRU + 0600 files, atomic writes)
+├── content.mjs          Windowing/pagination, GitHub line anchors, page footer
+├── cli-args.mjs         Lenient search / strict fetch argument parsing
+├── query.mjs            site: / -site: directives, vertical routing
 ├── config.mjs           Env + ~/.config/free-web/config.json + opt-in gating
-├── http.mjs             Safe fetch wrapper, SSE/JSON-RPC parser, URL normalization
-├── html.mjs             Zero-dep HTML-to-Markdown extractor + DDG parser
-├── merge.mjs            Soft-quorum concurrent runner + consensus-first dedup merger
-└── providers/
-    ├── keenable.mjs     Keyless REST (+ optional key upgrade)
-    ├── parallel.mjs     Keyless MCP (+ session cache & 429 cooldown + optional key)
-    ├── exa.mjs          Keyless MCP
-    ├── ddg.mjs          Keyless HTML fallback
-    ├── sov2ex.mjs       Keyless V2EX search
-    ├── tavily.mjs       Opt-in token REST
-    └── baidu.mjs        Opt-in token Qianfan v2 REST
+├── http.mjs / html.mjs  Safe fetch, HTML→Markdown, snippet cleaning
+├── merge.mjs            Soft-quorum runner + consensus-first dedup merger
+├── update-check.mjs     Non-blocking daily "new version" hint
+└── providers/           One small adapter per source (incl. github-fetch.mjs for structured GitHub reads)
 ```
 
 ## Development

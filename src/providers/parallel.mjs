@@ -206,9 +206,10 @@ async function callParallelMcp(config, toolName, args, signal) {
 }
 
 async function searchParallelRest(query, opts) {
-	const { config, num = 8, domains, recency, maxSnippet = 600, signal } = opts;
+	const { config, num = 8, domains, excludeDomains, recency, maxSnippet = 600, signal } = opts;
 	const sourcePolicy = {};
 	if (domains?.length) sourcePolicy.include_domains = domains;
+	else if (excludeDomains?.length) sourcePolicy.exclude_domains = excludeDomains;
 	const afterDate = recencyToIsoDate(recency);
 	if (afterDate) sourcePolicy.after_date = afterDate;
 
@@ -312,11 +313,13 @@ export async function fetchParallel(url, opts) {
 				? item.excerpts.join("\n\n")
 				: "";
 	if (!body.trim()) throw new Error("empty content");
+	const isFull = typeof item.full_content === "string" && Boolean(item.full_content.trim());
 
 	return {
 		title: String(item.title || item.url || url).trim(),
 		finalUrl: String(item.url || url).trim(),
 		content: body,
 		source: "parallel",
+		extraction: isFull ? "full" : "excerpt",
 	};
 }

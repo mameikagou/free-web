@@ -1,0 +1,177 @@
+/**
+ * Per-subcommand CLI argument parsing.
+ *
+ * `search` is lenient: unknown `-x` / `--xxx` tokens are kept as query text so
+ * agents can search for CLI flags (`--dangerously-skip-permissions`), error codes,
+ * or `-site:` exclusions without quoting. `fetch` / `providers` stay strict.
+ */
+
+export const SEARCH_SPEC = {
+	lenient: true,
+	valueFlags: ["-n", "--num", "--provider", "--domain", "--exclude-domain", "--recency", "--max-snippet"],
+	boolFlags: ["--json"],
+	integerFlags: ["-n", "--num", "--max-snippet"],
+};
+
+export const FETCH_SPEC = {
+	lenient: false,
+	valueFlags: ["--max-chars", "--provider", "--objective", "--offset"],
+	boolFlags: ["--json", "--raw", "--no-cache"],
+	integerFlags: ["--max-chars", "--offset"],
+};
+
+export const PROVIDERS_SPEC = {
+	lenient: false,
+	valueFlags: [],
+	boolFlags: ["--json"],
+	integerFlags: [],
+};
+
+const HELP_FLAGS = new Set(["-h", "--help"]);
+const VERSION_FLAGS = new Set(["-v", "--version"]);
+
+export function editDistance(a, b) {
+	const s = String(a);
+	const t = String(b);
+	if (s === t) return 0;
+	const prev = new Array(t.length + 1).fill(0).map((_, i) => i);
+	for (let i = 1; i <= s.length; i++) {
+		let diag = prev[0];
+		prev[0] = i;
+		for (let j = 1; j <= t.length; j++) {
+			const tmp = prev[j];
+			prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (s[i - 1] === t[j - 1] ? 0 : 1));
+			diag = tmp;
+		}
+	}
+	return prev[t.length];
+}
+
+function suggestFlag(token, spec) {
+	const name = token.split("=")[0];
+	if (!/^--[a-z][a-z0-9-]*$/i.test(name)) return null;
+	let best = null;
+	let bestDist = Infinity;
+	for (const known of [...spec.valueFlags, ...spec.boolFlags, "--help"]) {
+		if (!known.startsWith("--")) continue;
+		const d = editDistance(name.toLowerCase(), known);
+		if (d > 0 && d < bestDist) {
+			best = known;
+			bestDist = d;
+		}
+	}
+	return bestDist <= 2 ? best : null;
+}
+
+/**
+ * @returns {{ flags: Record<string, string|boolean>, pos: string[], notices: string[], error: string|null, help: boolean, version: boolean }}
+ */
+export function parseArgs(argv, spec) {
+	const flags = {};
+	const pos = [];
+	const notices = [];
+	const valueFlags = new Set(spec.valueFlags);
+	const boolFlags = new Set(spec.boolFlags);
+	const integerFlags = new Set(spec.integerFlags || []);
+	const result = { flags, pos, notices, error: null, help: false, version: false };
+
+	// -h / -v only count as flags when they are the sole argument in lenient mode
+	// (so `free-web search ls -h` searches for "ls -h" instead of printing help).
+	if (argv.length === 1 && HELP_FLAGS.has(argv[0])) {
+		result.help = true;
+		return result;
+	}
+	if (argv.length === 1 && VERSION_FLAGS.has(argv[0])) {
+		result.version = true;
+		return result;
+	}
+
+	const fail = (msg) => {
+		result.error = msg;
+		return result;
+	};
+
+	for (let i = 0; i < argv.length; i++) {
+		const arg = String(argv[i]);
+		if (arg === "--") {
+			pos.push(...argv.slice(i + 1));
+			break;
+		}
+
+		if (!spec.lenient && (HELP_FLAGS.has(arg))) {
+			result.help = true;
+			continue;
+		}
+
+		if (arg.startsWith("--") && arg.includes("=")) {
+			const eq = arg.indexOf("=");
+			const k = arg.slice(0, eq);
+			const v = arg.slice(eq + 1);
+			if (valueFlags.has(k) && !(integerFlags.has(k) && spec.lenient && !/^\d+$/.test(v))) {
+				flags[k] = v;
+				continue;
+			}
+			if (!spec.lenient) {
+				const hint = suggestFlag(arg, spec);
+				return fail(`Unknown option: ${k}${hint ? ` (did you mean ${hint}?)` : ""}`);
+			}
+			const hint = suggestFlag(arg, spec);
+			if (hint) notices.push(`treated "${arg}" as query text; did you mean ${hint}?`);
+			pos.push(arg);
+			continue;
+		}
+
+		if (valueFlags.has(arg)) {
+			const next = argv[i + 1];
+			if (integerFlags.has(arg) && spec.lenient) {
+				// `-n` / `--num` only count as flags when followed by an integer;
+				// otherwise keep them as query text (e.g. `grep -n 含义`).
+				if (next !== undefined && /^\d+$/.test(String(next))) {
+					flags[arg] = String(next);
+					i++;
+				} else {
+					pos.push(arg);
+				}
+				continue;
+			}
+			if (next === undefined) {
+				if (spec.lenient) {
+					notices.push(`"${arg}" has no value; treated as query text`);
+					pos.push(arg);
+					continue;
+				}
+				return fail(`Missing value for ${arg}`);
+			}
+			flags[arg] = String(next);
+			i++;
+			continue;
+		}
+
+		if (boolFlags.has(arg)) {
+			flags[arg] = true;
+			continue;
+		}
+
+		if (arg.startsWith("-") && arg.length > 1) {
+			if (!spec.lenient) {
+				const hint = suggestFlag(arg, spec);
+				return fail(`Unknown option: ${arg}${hint ? ` (did you mean ${hint}?)` : ""}`);
+			}
+			const hint = suggestFlag(arg, spec);
+			if (hint) notices.push(`treated "${arg}" as query text; did you mean ${hint}?`);
+			pos.push(arg);
+			continue;
+		}
+
+		pos.push(arg);
+	}
+
+	if (!spec.lenient) {
+		for (const k of integerFlags) {
+			if (flags[k] !== undefined && !/^\d+$/.test(String(flags[k]))) {
+				return fail(`Invalid value for ${k}: "${flags[k]}" (expected a non-negative integer)`);
+			}
+		}
+	}
+	return result;
+}

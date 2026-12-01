@@ -47,7 +47,9 @@ export async function searchKeenable(query, opts) {
 			title: String(r.title || r.url || "").trim(),
 			url: String(r.url || "").trim(),
 			snippet: String(r.snippet || r.description || "").trim(),
-			publishedAt: normalizeDateTag(r.published_at || r.acquired_at),
+			// acquired_at is the crawl time, not the publication time — never present it as publishedAt.
+			publishedAt: normalizeDateTag(r.published_at),
+			crawledAt: normalizeDateTag(r.acquired_at) || undefined,
 			sources: ["keenable"],
 		}))
 		.filter((h) => h.url);
@@ -84,10 +86,14 @@ export async function fetchKeenable(url, opts) {
 			: (item?.error?.message || (item?.error ? JSON.stringify(item.error) : "empty content"));
 		throw new Error(errDetail);
 	}
+	const totalReported = Number(item.total_chars);
 	return {
 		title: String(item.title || item.url || url).trim(),
 		finalUrl: String(item.url || url).trim(),
 		content: String(item.content),
 		source: "keenable",
+		upstreamTruncated: item.truncated === true,
+		upstreamTotalChars: Number.isFinite(totalReported) && totalReported > 0 ? totalReported : undefined,
+		publishedAt: normalizeDateTag(item.published_at) || undefined,
 	};
 }

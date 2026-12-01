@@ -4,12 +4,15 @@ import {
 	loadConfig,
 	PROVIDER_CATALOG,
 } from "./config.mjs";
-import { htmlToMarkdown, isBlockedOrThinContent } from "./html.mjs";
+import { canonicalCacheUrl, getPageStore, isCacheDisabledByEnv } from "./cache.mjs";
+import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
+import { cleanSnippet, htmlToMarkdown, isBlockedOrThinContent } from "./html.mjs";
 import { assertHttpUrl, fetchText, USER_AGENT } from "./http.mjs";
 import { mergeMultiHits, runProvidersWithSoftQuorum } from "./merge.mjs";
 import { searchArxiv } from "./providers/arxiv.mjs";
 import { searchBaidu } from "./providers/baidu.mjs";
 import { searchDdg } from "./providers/ddg.mjs";
+import { fetchDeepseek, searchDeepseek } from "./providers/deepseek.mjs";
 import { isExaCoolingDown, searchExa } from "./providers/exa.mjs";
 import {
 	canonicalizeXStatusUrl,
@@ -19,6 +22,7 @@ import {
 	parseXStatusUrl,
 } from "./providers/fxtwitter.mjs";
 import { searchGithub } from "./providers/github.mjs";
+import { fetchGithub, parseGithubUrl } from "./providers/github-fetch.mjs";
 import { searchHn } from "./providers/hn.mjs";
 import { fetchJina } from "./providers/jina.mjs";
 import { fetchKeenable, searchKeenable } from "./providers/keenable.mjs";
@@ -27,7 +31,7 @@ import { searchSearxng } from "./providers/searxng.mjs";
 import { searchSov2ex } from "./providers/sov2ex.mjs";
 import { fetchTavily, searchTavily } from "./providers/tavily.mjs";
 import { searchWikipedia } from "./providers/wikipedia.mjs";
-import { parseSearchQuery, resolveVerticalRoute } from "./query.mjs";
+import { parseSearchQuery, resolveVerticalRoute, urlMatchesAnyDomain } from "./query.mjs";
 
 const SEARCH_ALIAS_MAP = new Map();
 for (const p of PROVIDER_CATALOG) {
@@ -49,6 +53,7 @@ const SEARCH_RUNNERS = {
 	tavily: searchTavily,
 	baidu: searchBaidu,
 	searxng: searchSearxng,
+	deepseek: searchDeepseek,
 };
 
 const VERTICAL_PROVIDERS = new Set(["v2ex", "hn", "github", "arxiv", "wikipedia"]);
@@ -77,19 +82,43 @@ export function resolveProviderList(rawProvider, config = loadConfig()) {
 	return resolved;
 }
 
+/**
+ * Per-source hit cleanup applied before merging (and on single-source paths):
+ * exclusion hard-filter, snippet/title sanitizing, X/Twitter URL canonicalization.
+ */
+export function postprocessHits(hits, { domains, excludeDomains } = {}) {
+	const targetsX = (domains || []).some((d) => d === "x.com" || d === "twitter.com");
+	const out = [];
+	for (const h of hits || []) {
+		if (!h?.url) continue;
+		if (excludeDomains?.length && urlMatchesAnyDomain(h.url, excludeDomains)) continue;
+		if (targetsX && isXNoiseUrl(h.url, domains)) continue;
+		let url = h.url;
+		if (targetsX) url = canonicalizeXStatusUrl(url);
+		out.push({
+			...h,
+			url,
+			title: cleanSnippet(h.title) || url,
+			snippet: cleanSnippet(h.snippet),
+		});
+	}
+	return out;
+}
+
 export async function search(query, options = {}) {
 	const config = options.config || loadConfig();
 	const rawProvider = String(options.provider || "auto").trim().toLowerCase();
 	const providerList = resolveProviderList(rawProvider, config);
 	if (!providerList) {
 		throw new Error(
-			`Unsupported provider "${options.provider}". Use auto, free, dual, keenable, parallel, exa, v2ex, hn, github, arxiv, wiki, ddg, tavily, baidu, searxng, or a comma list.`,
+			`Unsupported provider "${options.provider}". Use auto, free, dual, keenable, parallel, exa, v2ex, hn, github, arxiv, wiki, ddg, tavily, baidu, deepseek, searxng, or a comma list.`,
 		);
 	}
 
-	const parsedQuery = parseSearchQuery(query, options.domains);
+	const parsedQuery = parseSearchQuery(query, options.domains, options.excludeDomains);
 	const cleanQuery = parsedQuery.cleanQuery;
 	const domains = parsedQuery.domains;
+	const excludeDomains = parsedQuery.excludeDomains;
 	const isDefaultMode =
 		rawProvider === "auto" || rawProvider === "all" || rawProvider === "free" || rawProvider === "keyless";
 
@@ -114,9 +143,11 @@ export async function search(query, options = {}) {
 	}
 
 	const runForPool = (pool) => {
-		const perSource = pool.length === 1
+		let perSource = pool.length === 1
 			? num
 			: Math.max(4, Math.min(10, Math.ceil(num * 0.6) + 1));
+		// Ask for a little extra when we will hard-filter excluded domains afterwards.
+		if (excludeDomains?.length) perSource = Math.min(20, perSource + 2);
 
 		const runner = (name, signal) => {
 			const providerQuery = VERTICAL_PROVIDERS.has(name)
@@ -126,13 +157,14 @@ export async function search(query, options = {}) {
 				config,
 				num: perSource,
 				domains,
+				excludeDomains,
 				recency,
 				maxSnippet,
 				rawQuery: parsedQuery.rawQuery,
-				signal,
+				signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal,
 			});
 		};
-		return runProvidersWithSoftQuorum(pool, runner);
+		return runProvidersWithSoftQuorum(pool, runner, { signal: options.signal });
 	};
 
 	let fulfilled = [];
@@ -172,18 +204,11 @@ export async function search(query, options = {}) {
 		throw new Error(`All search providers failed: ${errors.join(" | ")}`);
 	}
 
-	const targetsX = (domains || []).some((d) => d === "x.com" || d === "twitter.com");
-	const cleanedFulfilled = targetsX
-		? fulfilled.map((sr) => ({
-				...sr,
-				hits: (sr.hits || [])
-					.filter((h) => !isXNoiseUrl(h.url, domains))
-					.map((h) => {
-						const canonical = canonicalizeXStatusUrl(h.url);
-						return canonical !== h.url ? { ...h, url: canonical } : h;
-					}),
-			}))
-		: fulfilled;
+	// Every exit path (single-source fast path included) goes through the same cleanup.
+	const cleanedFulfilled = fulfilled.map((sr) => ({
+		...sr,
+		hits: postprocessHits(sr.hits, { domains, excludeDomains }),
+	}));
 
 	const singleDomainScoped = Boolean(domains && domains.length === 1) || Boolean(verticalRoute.exclusive);
 	const maxPerHost = singleDomainScoped ? 0 : 2;
@@ -196,12 +221,13 @@ export async function search(query, options = {}) {
 		providers: fulfilled.map((r) => r.provider),
 		errors,
 		hits,
+		...(excludeDomains?.length ? { excludeDomains } : {}),
 	};
 }
 
-async function fetchLocalPage(url, { raw = false, timeoutMs = 10000 } = {}) {
+async function fetchLocalPage(url, { raw = false, timeoutMs = 10000, signal } = {}) {
 	const href = assertHttpUrl(url);
-	const { response, body } = await fetchText(href, {
+	const { response, body, truncated } = await fetchText(href, {
 		method: "GET",
 		headers: {
 			accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8",
@@ -210,6 +236,7 @@ async function fetchLocalPage(url, { raw = false, timeoutMs = 10000 } = {}) {
 		},
 		redirect: "follow",
 		timeoutMs,
+		signal,
 	});
 	if (!response.ok) {
 		throw new Error(`HTTP ${response.status}`);
@@ -221,14 +248,14 @@ async function fetchLocalPage(url, { raw = false, timeoutMs = 10000 } = {}) {
 	if (raw || contentType.includes("text/plain") || contentType.includes("text/markdown") || contentType.includes("application/json")) {
 		const clean = body.trim();
 		if (!clean) throw new Error("empty response body");
-		return { title: finalUrl, finalUrl, content: clean, source: "local" };
+		return { title: finalUrl, finalUrl, content: clean, source: "local", upstreamTruncated: Boolean(truncated) };
 	}
 
 	const { title, content } = htmlToMarkdown(body, finalUrl);
 	if (isBlockedOrThinContent(title, content)) {
 		throw new Error("local HTML looks JS-gated, blocked, or too short");
 	}
-	return { title, finalUrl, content, source: "local" };
+	return { title, finalUrl, content, source: "local", upstreamTruncated: Boolean(truncated) };
 }
 
 const FETCH_MODE_ALIASES = {
@@ -237,6 +264,8 @@ const FETCH_MODE_ALIASES = {
 	fxtwitter: "fxtwitter",
 	x: "fxtwitter",
 	twitter: "fxtwitter",
+	github: "github",
+	gh: "github",
 	keenable: "keenable",
 	kn: "keenable",
 	parallel: "parallel",
@@ -244,70 +273,262 @@ const FETCH_MODE_ALIASES = {
 	jina: "jina",
 	tavily: "tavily",
 	tvly: "tavily",
+	deepseek: "deepseek",
+	ds: "deepseek",
 };
 
+/** First fetch pulls up to this many chars from length-aware upstreams (keenable). */
+export const FETCH_CAP = 60000;
+/** Hard ceiling of a cached document (lazy expansion stops here). */
+export const FETCH_CAP_MAX = 200000;
+const OBJECTIVE_STEPS = new Set(["keenable", "parallel"]);
+/** Lifetime of a degraded fallback (specialized route failed) — memory only. */
+const DEGRADED_TTL_MS = 60_000;
+
+function resolveFetchChain(mode, href, { objective, config, githubRoute }) {
+	if (mode !== "auto") return [mode];
+	let chain;
+	if (parseXStatusUrl(href)) {
+		chain = ["fxtwitter", "keenable", "parallel", "jina"];
+	} else if (isXDomainUrl(href)) {
+		// X/Twitter non-status pages (profiles, search, etc.) always fail or login-gate on local fetch.
+		chain = ["keenable", "parallel", "jina"];
+	} else if (githubRoute) {
+		chain = ["github", "local", "keenable", "parallel", "jina"];
+	} else {
+		chain = objective
+			? ["keenable", "parallel", "local", "jina"]
+			: ["local", "keenable", "parallel", "jina"];
+	}
+	if (config.keys?.tavily) chain.push("tavily");
+	// Paid: last resort, and only when the user gave free-web its own DeepSeek key.
+	if (config.deepseek?.keySource === "explicit") chain.push("deepseek");
+	if (isParallelCoolingDown(config)) {
+		chain = chain.filter((step) => step !== "parallel");
+	}
+	return chain;
+}
+
+async function runFetchStep(step, href, { config, raw, mode, objective, fetchCap, signal }) {
+	if (step === "local") {
+		return fetchLocalPage(href, { raw, timeoutMs: mode === "auto" ? 8000 : 15000, signal });
+	}
+	if (step === "fxtwitter") return fetchFxTwitter(href, { signal });
+	if (step === "github") return fetchGithub(href, { config, signal });
+	if (step === "keenable") {
+		const res = await fetchKeenable(href, { config, maxChars: fetchCap, objective, signal });
+		return objective ? { ...res, extraction: "excerpt" } : res;
+	}
+	if (step === "parallel") {
+		const res = await fetchParallel(href, { config, objective, signal });
+		return objective && res.extraction !== "full" ? { ...res, extraction: "excerpt" } : res;
+	}
+	if (step === "jina") return fetchJina(href, { config, signal });
+	if (step === "tavily") return fetchTavily(href, { config, signal });
+	if (step === "deepseek") return fetchDeepseek(href, { config, signal });
+	throw new Error(`unknown step ${step}`);
+}
+
+/** Normalize a provider result into a cacheable full document (content capped at FETCH_CAP_MAX). */
+function toDocument(res) {
+	let content = String(res.content ?? "").replace(/\s+$/, "");
+	let upstreamTruncated = Boolean(res.upstreamTruncated);
+	let upstreamTotalChars = res.upstreamTotalChars;
+	let cappedByFreeWeb = false;
+	if (content.length > FETCH_CAP_MAX) {
+		cappedByFreeWeb = true;
+		upstreamTotalChars = Math.max(upstreamTotalChars || 0, content.length);
+		content = content.slice(0, FETCH_CAP_MAX);
+		upstreamTruncated = true;
+	}
+	if (upstreamTruncated && upstreamTotalChars && upstreamTotalChars <= content.length) {
+		upstreamTotalChars = undefined;
+	}
+	const doc = {
+		title: res.title,
+		finalUrl: res.finalUrl,
+		content,
+		source: res.source,
+		extraction: res.extraction || "full",
+		upstreamTruncated,
+	};
+	if (cappedByFreeWeb) doc.truncatedBy = "free-web";
+	for (const k of ["upstreamTotalChars", "publishedAt", "githubKind", "meta", "private", "apiCalls", "apiRemaining", "authSource"]) {
+		const v = k === "upstreamTotalChars" ? upstreamTotalChars : res[k];
+		if (v !== undefined && v !== null && v !== "") doc[k] = v;
+	}
+	return doc;
+}
+
+/**
+ * Fetch a page as clean Markdown with honest pagination metadata.
+ *
+ * options: { provider, maxChars (window, 500–40000, default 12000), offset, objective, raw, noCache, config }
+ * Returns { title, finalUrl, content (window only), source, totalChars, offset, shownChars, nextOffset, hasMore,
+ *           cached, cacheAgeMs?, upstreamTruncated, upstreamTotalChars?, extraction, objectiveApplied?, fallbacks, ... }
+ */
 export async function fetchPage(url, options = {}) {
 	const config = options.config || loadConfig();
 	const maxChars = Math.max(500, Math.min(40000, Number(options.maxChars) || 12000));
-	const objective = options.objective ? String(options.objective).trim() : undefined;
-	const rawMode = options.raw
-		? "local"
-		: String(options.provider || "auto").trim().toLowerCase();
+	const offset = Math.max(0, Math.floor(Number(options.offset) || 0));
+	const objective = options.objective ? String(options.objective).trim() || undefined : undefined;
+	const raw = Boolean(options.raw);
+	// noCache = bypass *reads* only: a fresh successful fetch still refreshes the cache (so a bad entry self-heals).
+	// FREE_WEB_NO_CACHE=1 disables reads and writes entirely (enforced inside the store).
+	const bypassRead = Boolean(options.noCache) || isCacheDisabledByEnv();
+	const signal = options.signal;
+	const rawMode = raw ? "local" : String(options.provider || "auto").trim().toLowerCase();
 
 	const mode = FETCH_MODE_ALIASES[rawMode];
 	if (!mode) {
 		throw new Error(
-			`Unsupported fetch provider "${options.provider}". Use auto, local, fxtwitter, keenable, parallel, jina, or tavily.`,
+			`Unsupported fetch provider "${options.provider}". Use auto (recommended), local, keenable, parallel, jina, tavily, or deepseek.`,
 		);
 	}
 
-	let chain;
-	if (mode === "auto") {
-		if (parseXStatusUrl(url)) {
-			chain = ["fxtwitter", "keenable", "parallel", "jina"];
-		} else if (isXDomainUrl(url)) {
-			// X/Twitter non-status pages (profiles, search, etc.) always fail or login-gate on local fetch.
-			chain = ["keenable", "parallel", "jina"];
+	const href = assertHttpUrl(url);
+	const githubRoute = parseGithubUrl(href);
+	const chain = resolveFetchChain(mode, href, { objective, config, githubRoute });
+	const store = options.store || getPageStore();
+	const cacheKey = `${canonicalCacheUrl(href)}|${mode}|${raw ? "raw" : "md"}`;
+
+	// Objective on a regular page: remote objective-aware extraction stays first (local BM25 lands in v0.3.1).
+	const wantsRemoteObjective = Boolean(objective) && chain.some((s) => OBJECTIVE_STEPS.has(s)) && !githubRoute;
+
+	// Specialized routes (GitHub API / FxTwitter): when they fail and a generic reader answers instead, that answer
+	// is a degraded page shell — keep it briefly in memory only, never on disk, so one network blip can't stick.
+	const primaryStep = mode === "auto" && (chain[0] === "github" || chain[0] === "fxtwitter") ? chain[0] : null;
+	const remember = (doc) => {
+		if (doc.extraction !== "full") return;
+		if (primaryStep && doc.source !== primaryStep) {
+			store.set(cacheKey, doc, { disk: false, ttlMs: DEGRADED_TTL_MS });
 		} else {
-			chain = objective
-				? ["keenable", "parallel", "local", "jina"]
-				: ["local", "keenable", "parallel", "jina"];
+			store.set(cacheKey, doc, { disk: !doc.private });
 		}
-		if (config.keys?.tavily) chain.push("tavily");
-		if (isParallelCoolingDown(config)) {
-			chain = chain.filter((step) => step !== "parallel");
-		}
-	} else {
-		chain = [mode];
-	}
+	};
 
-	const errors = [];
-	for (const step of chain) {
+	let cachedEntry = bypassRead ? null : store.get(cacheKey);
+	const fetchCapFor = (need) => Math.min(FETCH_CAP_MAX, Math.max(FETCH_CAP, need));
+
+	// Lazy expansion: the reader paged past what we hold, but upstream (keenable) has more.
+	if (
+		cachedEntry &&
+		!wantsRemoteObjective &&
+		cachedEntry.value.source === "keenable" &&
+		cachedEntry.value.upstreamTruncated &&
+		!cachedEntry.value.expansionExhausted &&
+		offset + maxChars > cachedEntry.value.content.length &&
+		cachedEntry.value.content.length < FETCH_CAP_MAX
+	) {
 		try {
-			let res;
-			if (step === "local") {
-				res = await fetchLocalPage(url, {
-					raw: Boolean(options.raw),
-					timeoutMs: mode === "auto" ? 8000 : 15000,
-				});
-			} else if (step === "fxtwitter") {
-				res = await fetchFxTwitter(url);
-			} else if (step === "keenable") {
-				res = await fetchKeenable(url, { config, maxChars, objective });
-			} else if (step === "parallel") {
-				res = await fetchParallel(url, { config, objective });
-			} else if (step === "jina") {
-				res = await fetchJina(url, { config });
-			} else if (step === "tavily") {
-				res = await fetchTavily(url, { config });
+			const held = cachedEntry.value.content.length;
+			const want = fetchCapFor(Math.max((cachedEntry.value.upstreamTotalChars || 0) + 100, offset + maxChars + 1000, held * 2));
+			const expanded = toDocument(await fetchKeenable(href, { config, maxChars: want, signal }));
+			if (expanded.content.length > held) {
+				remember(expanded);
+				cachedEntry = null;
+				return buildView(expanded, { offset, maxChars, cached: false, objective, href, fallbacks: [] });
 			}
-			return { ...res, fallbacks: errors };
+			// Upstream gave nothing more: remember that so later pages don't re-request (keeps the original expiry).
+			const exhausted = { ...cachedEntry.value, expansionExhausted: true };
+			const left = store.ttlMs - (Date.now() - cachedEntry.storedAt);
+			if (left > 1000) store.set(cacheKey, exhausted, { disk: !exhausted.private, ttlMs: left });
+			cachedEntry = { ...cachedEntry, value: exhausted };
 		} catch (err) {
-			errors.push(`${step}: ${err?.message || err}`);
+			if (signal?.aborted) throw err;
+			// transient failure: keep the cached prefix
 		}
 	}
 
-	throw new Error(`All fetch providers failed: ${errors.join(" | ")}`);
+	if (cachedEntry && !wantsRemoteObjective) {
+		return buildView(cachedEntry.value, {
+			offset,
+			maxChars,
+			cached: true,
+			cacheAgeMs: Date.now() - cachedEntry.storedAt,
+			objective,
+			href,
+			fallbacks: [],
+		});
+	}
+
+	const flightKey = `${cacheKey}|${objective ? `obj:${objective}` : "full"}|${bypassRead ? "nc" : "c"}`;
+	const run = async () => {
+		const errors = [];
+		for (const step of chain) {
+			signal?.throwIfAborted();
+			// Steps that cannot use the objective add nothing over a cached full copy.
+			if (cachedEntry && !OBJECTIVE_STEPS.has(step)) {
+				return { doc: cachedEntry.value, cached: true, cacheAgeMs: Date.now() - cachedEntry.storedAt, errors };
+			}
+			try {
+				const res = await runFetchStep(step, href, {
+					config,
+					raw,
+					mode,
+					objective: OBJECTIVE_STEPS.has(step) ? objective : undefined,
+					fetchCap: fetchCapFor(offset + maxChars + 1000),
+					signal,
+				});
+				const doc = toDocument(res);
+				remember(doc);
+				return { doc, cached: false, errors };
+			} catch (err) {
+				if (signal?.aborted) throw signal.reason ?? err;
+				errors.push(`${step}: ${err?.message || err}`);
+			}
+		}
+		throw new Error(`All fetch providers failed: ${errors.join(" | ")}`);
+	};
+	// Callers with their own abort signal don't share in-flight work (one caller's cancel must not fail another).
+	const { doc, cached, cacheAgeMs, errors } = signal ? await run() : await store.coalesce(flightKey, run);
+	return buildView(doc, { offset, maxChars, cached, cacheAgeMs, objective, href, fallbacks: errors });
+}
+
+function buildView(doc, { offset, maxChars, cached, cacheAgeMs, objective, href, fallbacks }) {
+	let text = doc.content;
+	let lineRange;
+	if (doc.githubKind === "blob") {
+		let fragment = "";
+		try {
+			fragment = new URL(href).hash;
+		} catch {}
+		const anchor = parseLineAnchor(fragment);
+		if (anchor) {
+			const sel = sliceLines(doc.content, anchor.from, anchor.to);
+			lineRange = { from: sel.from, to: sel.to, totalLines: sel.totalLines };
+			text = sel.text;
+		}
+	}
+	const win = sliceContent(text, offset, maxChars);
+	const out = {
+		title: doc.title,
+		finalUrl: doc.finalUrl,
+		content: win.text,
+		source: doc.source,
+		totalChars: win.totalChars,
+		offset: win.offset,
+		shownChars: win.shownChars,
+		nextOffset: win.nextOffset,
+		hasMore: win.hasMore,
+		cached: Boolean(cached),
+		upstreamTruncated: Boolean(doc.upstreamTruncated),
+		extraction: doc.extraction || "full",
+		fallbacks: fallbacks || [],
+	};
+	if (cached && typeof cacheAgeMs === "number") out.cacheAgeMs = cacheAgeMs;
+	if (doc.upstreamTotalChars) out.upstreamTotalChars = doc.upstreamTotalChars;
+	if (doc.truncatedBy) out.truncatedBy = doc.truncatedBy;
+	if (objective) {
+		out.objective = objective;
+		out.objectiveApplied = doc.extraction === "excerpt";
+		if (!out.objectiveApplied) out.objectiveNote = "objective not applied: returned the full document (scan it or page with offset)";
+	}
+	if (lineRange) out.lineRange = lineRange;
+	for (const k of ["publishedAt", "githubKind", "meta", "private", "apiCalls", "apiRemaining", "authSource"]) {
+		if (doc[k] !== undefined) out[k] = doc[k];
+	}
+	return out;
 }
 
 export { getProviderStatuses, loadConfig };

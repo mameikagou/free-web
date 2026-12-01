@@ -32,7 +32,9 @@ export function parseWikipediaResponse(parsed, lang = "en") {
 				title,
 				url: `https://${lang}.wikipedia.org/wiki/${slug}`,
 				snippet: cleanWikiSnippet(item.snippet),
-				publishedAt: normalizeDateTag(item.timestamp),
+				// `timestamp` is the last-edit time of the article, not its creation date.
+				publishedAt: "",
+				updatedAt: normalizeDateTag(item.timestamp) || undefined,
 				sources: ["wikipedia"],
 			};
 		})

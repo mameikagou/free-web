@@ -5,14 +5,17 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 	const hardTimeoutMs = options.hardTimeoutMs ?? 14000;
 	const softTotalMs = options.softTotalMs ?? 5500;
 	const softGraceMs = options.softGraceMs ?? 2500;
+	const outer = options.signal;
+	outer?.throwIfAborted();
 
 	if (providerNames.length === 1) {
 		const ctrl = new AbortController();
 		const timer = setTimeout(() => ctrl.abort(new Error("timeout")), singleTimeoutMs);
 		try {
-			const val = await runner(providerNames[0], ctrl.signal);
+			const val = await runner(providerNames[0], outer ? AbortSignal.any([ctrl.signal, outer]) : ctrl.signal);
 			return { fulfilled: [val], errors: [] };
 		} catch (err) {
+			if (outer?.aborted) throw outer.reason ?? err;
 			return { fulfilled: [], errors: [`${providerNames[0]}: ${err?.message || err}`] };
 		} finally {
 			clearTimeout(timer);
@@ -28,6 +31,7 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 
 	const minQuorum = Math.min(2, providerNames.length);
 	const tStart = Date.now();
+	let onOuterAbort = null;
 
 	await new Promise((resolve) => {
 		let finished = false;
@@ -46,6 +50,8 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 		};
 
 		hardTimer = setTimeout(finish, hardTimeoutMs);
+		onOuterAbort = finish;
+		outer?.addEventListener("abort", onOuterAbort, { once: true });
 
 		const maybeArmSoftDeadline = () => {
 			if (softTimer || okCount === 0) return;
@@ -82,6 +88,8 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 		});
 	});
 
+	if (onOuterAbort) outer?.removeEventListener("abort", onOuterAbort);
+	outer?.throwIfAborted();
 	const fulfilled = [];
 	const errors = [];
 	for (const r of results) {
@@ -140,6 +148,8 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 				}
 				if (!existing.title && h.title) existing.title = h.title;
 				if (!existing.publishedAt && h.publishedAt) existing.publishedAt = h.publishedAt;
+				if (!existing.updatedAt && h.updatedAt) existing.updatedAt = h.updatedAt;
+				if (!existing.crawledAt && h.crawledAt) existing.crawledAt = h.crawledAt;
 				if (existing.url.startsWith("http://") && h.url.startsWith("https://")) {
 					existing.url = h.url;
 				}
@@ -151,6 +161,8 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 					url: String(h.url || "").trim(),
 					snippet: String(h.snippet || "").trim(),
 					publishedAt: String(h.publishedAt || "").trim(),
+					updatedAt: h.updatedAt ? String(h.updatedAt).trim() : undefined,
+					crawledAt: h.crawledAt ? String(h.crawledAt).trim() : undefined,
 					sources: [...(h.sources || [sr.provider])],
 					_rankSum: rank,
 					_bestRank: rank,
@@ -228,5 +240,11 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 		picked.push(item);
 	}
 
-	return picked.slice(0, limit).map(({ _rankSum, _bestRank, ...clean }) => clean);
+	return picked.slice(0, limit).map(({ _rankSum, _bestRank, ...clean }) => dropEmptyDates(clean));
+}
+
+function dropEmptyDates(item) {
+	if (!item.updatedAt) delete item.updatedAt;
+	if (!item.crawledAt) delete item.crawledAt;
+	return item;
 }

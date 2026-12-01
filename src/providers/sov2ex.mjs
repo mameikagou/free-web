@@ -1,13 +1,11 @@
+import { cleanSnippet } from "../html.mjs";
 import { fetchText, normalizeDateTag } from "../http.mjs";
 
 const SOV2EX_API = "https://www.sov2ex.com/api/search";
 const RECENCY_DAYS = { day: 2, week: 7, month: 30, year: 365 };
 
 function cleanHighlight(text) {
-	return String(text || "")
-		.replace(/<\/?em>/gi, "")
-		.replace(/\s+/g, " ")
-		.trim();
+	return cleanSnippet(text);
 }
 
 export function parseSov2exResponse(parsed) {
