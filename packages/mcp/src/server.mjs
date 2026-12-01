@@ -1,0 +1,252 @@
+// Zero-dependency MCP server over stdio (newline-delimited JSON-RPC 2.0).
+// Depends only on @oh-my-search/core (resolved by ./core.mjs); never imports the CLI.
+// stdout carries protocol messages only — all diagnostics go to stderr.
+import core from "./core.mjs";
+
+const { AGENT_TOOLS, ToolInputError } = core;
+
+export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+export const SERVER_NAME = "oh-my-search";
+
+const TOOL_ALIASES = {
+	search: "web_search",
+	web_search: "web_search",
+	fetch: "fetch_content",
+	fetch_content: "fetch_content",
+};
+
+const INSTRUCTIONS =
+	"web_search: live multi-source web search (inline site: / -site:, recencyFilter for time-sensitive questions). " +
+	"fetch_content: clean Markdown of a URL; leave provider unset (GitHub/X routing is automatic), continue long pages with the offset " +
+	"from the footer (served from a 10-minute cache), pass objective to get only the relevant passages.";
+
+/**
+ * Resolve a `--tools` list ("search,fetch", "web_search", …) into tool names. Throws on unknown entries.
+ * @returns {string[]|null} null = all tools
+ */
+export function resolveToolFilter(spec) {
+	if (spec === undefined || spec === null || String(spec).trim() === "" || String(spec).trim() === "all") return null;
+	const names = [];
+	for (const part of String(spec).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)) {
+		const name = TOOL_ALIASES[part];
+		if (!name) throw new Error(`Unknown tool "${part}" (use search, fetch, or both: --tools search,fetch)`);
+		if (!names.includes(name)) names.push(name);
+	}
+	return names;
+}
+
+function rpcError(id, code, message, data) {
+	return { jsonrpc: "2.0", id: id ?? null, error: { code, message, ...(data !== undefined ? { data } : {}) } };
+}
+
+/**
+ * Create a transport-independent MCP server.
+ *
+ * options: { version, tools (default: core AGENT_TOOLS), enabledTools (names|null), send(message), log(text) }
+ * Returns { handleLine(line): Promise<void>, idle(): Promise<void>, abortAll() }.
+ */
+export function createMcpServer(options = {}) {
+	const version = options.version || "0.0.0";
+	const send = options.send || (() => {});
+	const log = options.log || (() => {});
+	const allTools = options.tools || AGENT_TOOLS;
+	const enabled = options.enabledTools ? allTools.filter((t) => options.enabledTools.includes(t.name)) : allTools;
+	const toolsByName = new Map(enabled.map((t) => [t.name, t]));
+	const inflight = new Map(); // request id key -> AbortController
+	const pending = new Set();
+	let initialized = false;
+
+	const idKey = (id) => `${typeof id}:${id}`;
+
+	const listTools = () =>
+		enabled.map((t) => ({
+			name: t.name,
+			title: t.title,
+			description: t.description,
+			inputSchema: t.inputSchema,
+			annotations: { title: t.title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+		}));
+
+	async function callTool(id, params) {
+		const name = params?.name;
+		const tool = toolsByName.get(name);
+		if (!tool) return rpcError(id, -32602, `Unknown tool: ${name}`);
+		const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
+		const controller = new AbortController();
+		const key = idKey(id);
+		inflight.set(key, controller);
+		const progressToken = params?._meta?.progressToken;
+		let progress = 0;
+		const onProgress =
+			progressToken !== undefined
+				? (message) => {
+						progress += 1;
+						send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken, progress, message } });
+					}
+				: undefined;
+		try {
+			const { text } = await tool.run(args, { signal: controller.signal, onProgress });
+			if (controller.signal.aborted) return null;
+			return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } };
+		} catch (err) {
+			if (controller.signal.aborted) return null; // cancelled: the client no longer wants a response
+			const message = err?.message || String(err);
+			if (!(err instanceof ToolInputError)) log(`[${SERVER_NAME}-mcp] ${name} failed: ${message}`);
+			return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Error: ${message}` }], isError: true } };
+		} finally {
+			inflight.delete(key);
+		}
+	}
+
+	/** Handle one decoded message; returns the response object, or null when none is due. */
+	async function handleMessage(msg) {
+		if (!msg || typeof msg !== "object" || Array.isArray(msg) || msg.jsonrpc !== "2.0") {
+			return rpcError(msg?.id, -32600, "Invalid Request");
+		}
+		const isRequest = Object.hasOwn(msg, "id") && msg.id !== null && msg.id !== undefined;
+		const { method, params } = msg;
+		if (typeof method !== "string") {
+			// A response to something we sent (we send no requests) — ignore.
+			return isRequest && !("result" in msg || "error" in msg) ? rpcError(msg.id, -32600, "Invalid Request") : null;
+		}
+		if (!isRequest) {
+			if (method === "notifications/cancelled") {
+				const key = idKey(params?.requestId);
+				inflight.get(key)?.abort(new Error(params?.reason || "cancelled by client"));
+			} else if (method === "notifications/initialized") {
+				initialized = true;
+			}
+			return null; // notifications never get a response
+		}
+		const id = msg.id;
+		switch (method) {
+			case "initialize": {
+				const requested = params?.protocolVersion;
+				const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[0];
+				return {
+					jsonrpc: "2.0",
+					id,
+					result: {
+						protocolVersion,
+						capabilities: { tools: { listChanged: false } },
+						serverInfo: { name: SERVER_NAME, title: "oh-my-search", version },
+						instructions: INSTRUCTIONS,
+					},
+				};
+			}
+			case "ping":
+				return { jsonrpc: "2.0", id, result: {} };
+			case "tools/list":
+				return { jsonrpc: "2.0", id, result: { tools: listTools() } };
+			case "tools/call":
+				return callTool(id, params);
+			case "resources/list":
+				return { jsonrpc: "2.0", id, result: { resources: [] } };
+			case "resources/templates/list":
+				return { jsonrpc: "2.0", id, result: { resourceTemplates: [] } };
+			case "prompts/list":
+				return { jsonrpc: "2.0", id, result: { prompts: [] } };
+			case "logging/setLevel":
+				return { jsonrpc: "2.0", id, result: {} };
+			default:
+				return rpcError(id, -32601, `Method not found: ${method}`);
+		}
+	}
+
+	async function handleLine(line) {
+		const text = String(line || "").trim();
+		if (!text) return;
+		let msg;
+		try {
+			msg = JSON.parse(text);
+		} catch {
+			send(rpcError(null, -32700, "Parse error"));
+			return;
+		}
+		const task = (async () => {
+			if (Array.isArray(msg)) {
+				// JSON-RPC batch (2025-03-26 clients); answered as one array.
+				if (!msg.length) return send(rpcError(null, -32600, "Invalid Request"));
+				const responses = (await Promise.all(msg.map((m) => handleMessage(m).catch((e) => rpcError(m?.id, -32603, e?.message || "Internal error"))))).filter(Boolean);
+				if (responses.length) send(responses);
+				return;
+			}
+			let response;
+			try {
+				response = await handleMessage(msg);
+			} catch (err) {
+				response = rpcError(msg?.id, -32603, err?.message || "Internal error");
+			}
+			if (response) send(response);
+		})();
+		pending.add(task);
+		task.finally(() => pending.delete(task));
+		return task;
+	}
+
+	return {
+		handleLine,
+		/** Resolves when every in-flight request has been answered. */
+		idle: async () => {
+			while (pending.size) await Promise.allSettled([...pending]);
+		},
+		abortAll: () => {
+			for (const c of inflight.values()) c.abort(new Error("server shutting down"));
+		},
+		get initialized() {
+			return initialized;
+		},
+		tools: listTools,
+	};
+}
+
+/**
+ * Serve MCP on stdin/stdout until stdin closes (in-flight requests are answered first).
+ * options: { version, enabledTools, input, output, errorOutput }
+ */
+export function serveStdio(options = {}) {
+	const input = options.input || process.stdin;
+	const output = options.output || process.stdout;
+	const errorOutput = options.errorOutput || process.stderr;
+	const log = (text) => {
+		try {
+			errorOutput.write(`${text}\n`);
+		} catch {}
+	};
+	let closed = false;
+	const send = (message) => {
+		if (closed) return;
+		try {
+			output.write(`${JSON.stringify(message)}\n`);
+		} catch (err) {
+			closed = true;
+			log(`[${SERVER_NAME}-mcp] stdout closed: ${err?.message || err}`);
+		}
+	};
+	output.on?.("error", () => {
+		closed = true;
+	});
+	const server = createMcpServer({ version: options.version, enabledTools: options.enabledTools, send, log });
+
+	let buffer = "";
+	input.setEncoding?.("utf8");
+	input.on("data", (chunk) => {
+		buffer += chunk;
+		let nl = buffer.indexOf("\n");
+		while (nl !== -1) {
+			const line = buffer.slice(0, nl);
+			buffer = buffer.slice(nl + 1);
+			server.handleLine(line);
+			nl = buffer.indexOf("\n");
+		}
+	});
+	const done = new Promise((resolve) => {
+		input.on("end", async () => {
+			if (buffer.trim()) server.handleLine(buffer);
+			buffer = "";
+			await server.idle();
+			resolve();
+		});
+	});
+	return { server, done };
+}

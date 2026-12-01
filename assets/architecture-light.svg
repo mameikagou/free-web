@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="328" viewBox="0 0 880 328" role="img" aria-label="oh-my-search decoupled architecture">
+  <defs>
+    <linearGradient id="accent-l" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="55%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <marker id="arrow-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arrow-muted-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrow-cyan-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arrow-green-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <rect x="0.75" y="0.75" width="878.5" height="326.5" rx="16" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+
+  <!-- Column headers -->
+  <text x="24" y="30" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="1" fill="#57606a">DECOUPLED SURFACES</text>
+  <text x="296" y="30" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="1" fill="#0284c7">CORE ENGINE</text>
+  <text x="608" y="30" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="1" fill="#059669">15 ZERO-KEY + BYOK BACKENDS</text>
+
+  <!-- Left column: Decoupled packages -->
+  <g transform="translate(24, 46)">
+    <rect x="0" y="0" width="228" height="58" rx="11" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+    <circle cx="16" cy="21" r="4" fill="#0284c7"/>
+    <text x="28" y="25" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">@oh-my-search/cli</text>
+    <text x="14" y="44" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" fill="#57606a">oms · oh-my-search · free-web</text>
+
+    <rect x="0" y="72" width="228" height="58" rx="11" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+    <circle cx="16" cy="93" r="4" fill="#4f46e5"/>
+    <text x="28" y="97" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">@oh-my-search/mcp</text>
+    <text x="14" y="116" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" fill="#57606a">oh-my-search-mcp · Stdio MCP</text>
+
+    <rect x="0" y="144" width="228" height="56" rx="11" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+    <circle cx="16" cy="165" r="4" fill="#059669"/>
+    <text x="28" y="169" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="700" fill="#0f172a">Pi Extension</text>
+    <text x="14" y="187" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" fill="#57606a">integrations/pi/oh-my-search</text>
+
+    <rect x="0" y="214" width="228" height="46" rx="11" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <text x="14" y="233" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600" fill="#1e293b">SKILL.md / ESM Library</text>
+    <text x="14" y="249" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" fill="#57606a">Claude · Codex · Cursor · Agy</text>
+  </g>
+
+  <!-- Arrows Left -> Center -->
+  <path d="M252 75 C274 75, 274 118, 294 118" fill="none" stroke="#0284c7" stroke-opacity="0.72" stroke-width="1.5" marker-end="url(#arrow-cyan-l)"/>
+  <path d="M252 147 C274 147, 274 156, 294 156" fill="none" stroke="#4f46e5" stroke-opacity="0.78" stroke-width="1.5" marker-end="url(#arrow-l)"/>
+  <path d="M252 218 C274 218, 274 198, 294 198" fill="none" stroke="#059669" stroke-opacity="0.72" stroke-width="1.5" marker-end="url(#arrow-green-l)"/>
+  <path d="M252 283 C274 283, 274 240, 294 240" fill="none" stroke="#64748b" stroke-opacity="0.65" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#arrow-muted-l)"/>
+
+  <!-- Center column: Core Engine -->
+  <g transform="translate(296, 46)">
+    <rect x="0" y="0" width="268" height="260" rx="14" fill="#f8fafc" stroke="url(#accent-l)" stroke-width="1.6"/>
+    <text x="16" y="26" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14.5" font-weight="800" fill="#0f172a">@oh-my-search/core</text>
+    <text x="16" y="43" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#0284c7">Zero runtime deps · Node &gt;= 20</text>
+
+    <rect x="14" y="56" width="240" height="42" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="24" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="700" fill="#0f172a">1. Query &amp; Vertical Router</text>
+    <text x="24" y="89" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.6" fill="#57606a">site: fast-path · -site: · flags</text>
+
+    <rect x="14" y="106" width="240" height="42" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="24" y="124" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="700" fill="#0f172a">2. Quorum Fan-Out &amp; Rank</text>
+    <text x="24" y="139" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.6" fill="#57606a">Consensus · recency · SNR filter</text>
+
+    <rect x="14" y="156" width="240" height="42" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="24" y="174" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="700" fill="#0f172a">3. Honest Fetch &amp; BM25</text>
+    <text x="24" y="189" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.6" fill="#57606a">--objective BM25 · offset paging</text>
+
+    <rect x="14" y="206" width="240" height="42" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="24" y="224" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="700" fill="#0f172a">4. Cache &amp; GitHub ETag 304</text>
+    <text x="24" y="239" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.6" fill="#57606a">10m full-doc cache · 0-quota 304</text>
+  </g>
+
+  <!-- Arrows Center -> Right -->
+  <path d="M564 108 C586 108, 586 90, 606 90" fill="none" stroke="#0284c7" stroke-opacity="0.72" stroke-width="1.5" marker-end="url(#arrow-cyan-l)"/>
+  <path d="M564 176 C586 176, 586 178, 606 178" fill="none" stroke="#059669" stroke-opacity="0.75" stroke-width="1.5" marker-end="url(#arrow-green-l)"/>
+  <path d="M564 244 C586 244, 586 266, 606 266" fill="none" stroke="#4f46e5" stroke-opacity="0.72" stroke-width="1.5" marker-end="url(#arrow-l)"/>
+
+  <!-- Right column: Backends -->
+  <g transform="translate(608, 46)">
+    <rect x="0" y="0" width="248" height="86" rx="11" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+    <text x="14" y="22" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#0284c7">General Search Pool</text>
+    <text x="14" y="42" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" fill="#0f172a">Exa · Keenable · Parallel · DDG</text>
+    <text x="14" y="59" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.8" fill="#57606a">+ BYOK: Tavily · Baidu · DeepSeek</text>
+    <text x="14" y="75" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.8" fill="#64748b">+ Self-hosted: SearXNG</text>
+
+    <rect x="0" y="96" width="248" height="76" rx="11" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+    <text x="14" y="118" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#059669">Vertical Fast-Path (0-Key)</text>
+    <text x="14" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" fill="#0f172a">GitHub · Hacker News · arXiv</text>
+    <text x="14" y="156" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" fill="#0f172a">Wikipedia · V2EX · FxTwitter (X)</text>
+
+    <rect x="0" y="182" width="248" height="78" rx="11" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2"/>
+    <text x="14" y="204" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#4f46e5">Clean Fetch Cascade</text>
+    <text x="14" y="224" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" fill="#0f172a">GitHub Native · FxTwitter · Local</text>
+    <text x="14" y="243" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.2" fill="#57606a">→ Keenable → Parallel → Jina</text>
+  </g>
+</svg>

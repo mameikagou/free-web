@@ -1,0 +1,27 @@
+{
+  "name": "@oh-my-search/cli",
+  "version": "0.4.0",
+  "description": "oh-my-search command line: multi-source web search and clean page fetch for humans and AI agents.",
+  "type": "module",
+  "license": "MIT",
+  "author": "mameikagou",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mameikagou/oh-my-search.git",
+    "directory": "packages/cli"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "oh-my-search": "./bin/oh-my-search.mjs",
+    "oms": "./bin/oh-my-search.mjs"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "dependencies": {
+    "@oh-my-search/core": "0.4.0"
+  }
+}

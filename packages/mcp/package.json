@@ -1,0 +1,30 @@
+{
+  "name": "@oh-my-search/mcp",
+  "version": "0.4.0",
+  "description": "oh-my-search MCP server (stdio, zero dependencies): web_search and fetch_content tools for any MCP client.",
+  "type": "module",
+  "license": "MIT",
+  "author": "mameikagou",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mameikagou/oh-my-search.git",
+    "directory": "packages/mcp"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "oh-my-search-mcp": "./bin/oh-my-search-mcp.mjs"
+  },
+  "exports": {
+    ".": "./src/server.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "dependencies": {
+    "@oh-my-search/core": "0.4.0"
+  }
+}

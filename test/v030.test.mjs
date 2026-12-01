@@ -11,16 +11,16 @@ delete process.env.GITHUB_TOKEN;
 delete process.env.GH_TOKEN;
 delete process.env.FREE_WEB_GITHUB_USE_GH_CLI;
 
-const { canonicalCacheUrl, createStore } = await import("../src/cache.mjs");
-const { FETCH_SPEC, SEARCH_SPEC, parseArgs } = await import("../src/cli-args.mjs");
-const { formatPageFooter, parseLineAnchor, sliceContent, sliceLines } = await import("../src/content.mjs");
-const { cleanSnippet } = await import("../src/html.mjs");
-const { fetchPage, postprocessHits } = await import("../src/index.mjs");
-const { mergeMultiHits } = await import("../src/merge.mjs");
-const { _setGhCliRunner, parseGithubUrl, parseReleasesAtom, resolveGithubToken } = await import("../src/providers/github-fetch.mjs");
-const { parseGithubIssuesResponse } = await import("../src/providers/github.mjs");
-const { searchKeenable } = await import("../src/providers/keenable.mjs");
-const { parseSearchQuery, urlMatchesAnyDomain } = await import("../src/query.mjs");
+const { canonicalCacheUrl, createStore } = await import("../packages/core/src/cache.mjs");
+const { FETCH_SPEC, SEARCH_SPEC, parseArgs } = await import("../packages/cli/src/cli-args.mjs");
+const { formatPageFooter, parseLineAnchor, sliceContent, sliceLines } = await import("../packages/core/src/content.mjs");
+const { cleanSnippet } = await import("../packages/core/src/html.mjs");
+const { fetchPage, postprocessHits } = await import("../packages/core/src/index.mjs");
+const { mergeMultiHits } = await import("../packages/core/src/merge.mjs");
+const { _setGhCliRunner, parseGithubUrl, parseReleasesAtom, resolveGithubToken } = await import("../packages/core/src/providers/github-fetch.mjs");
+const { parseGithubIssuesResponse } = await import("../packages/core/src/providers/github.mjs");
+const { searchKeenable } = await import("../packages/core/src/providers/keenable.mjs");
+const { parseSearchQuery, urlMatchesAnyDomain } = await import("../packages/core/src/query.mjs");
 
 const BASE_CONFIG = Object.freeze({ keys: {}, github: { useGhCli: false }, clientName: "free-web-test" });
 
@@ -206,7 +206,7 @@ test("sliceContent pages without gaps/overlap and reports honest totals", () => 
 test("formatPageFooter and line anchors", () => {
 	assert.equal(formatPageFooter({ offset: 0, shownChars: 10, totalChars: 10, hasMore: false }), "");
 	const f = formatPageFooter({ offset: 0, shownChars: 100, totalChars: 500, hasMore: true, nextOffset: 100, cached: true, cacheAgeMs: 61000 });
-	assert.equal(f, "[free-web: chars 0–100 of 500 · next: --offset 100 · cached 1m ago]");
+	assert.equal(f, "[oh-my-search: chars 0–100 of 500 · next: --offset 100 · cached 1m ago]");
 	assert.match(formatPageFooter({ offset: 0, shownChars: 100, totalChars: 500, hasMore: true, nextOffset: 100 }, { style: "tool" }), /next: offset=100/);
 	assert.deepEqual(parseLineAnchor("#L10-L20"), { from: 10, to: 20 });
 	assert.deepEqual(parseLineAnchor("#L7"), { from: 7, to: 7 });
@@ -662,7 +662,7 @@ test("fetchPage and search honor the caller's abort signal", async () => {
 
 		const ctrl2 = new AbortController();
 		const t1 = Date.now();
-		const s = (await import("../src/index.mjs")).search("hello", { config: BASE_CONFIG, provider: "keenable,exa", signal: ctrl2.signal });
+		const s = (await import("../packages/core/src/index.mjs")).search("hello", { config: BASE_CONFIG, provider: "keenable,exa", signal: ctrl2.signal });
 		setTimeout(() => ctrl2.abort(new Error("user cancelled")), 30);
 		await assert.rejects(s, /user cancelled/);
 		assert.ok(Date.now() - t1 < 2000);
@@ -676,7 +676,7 @@ test("fetchPage and search honor the caller's abort signal", async () => {
 // ---------------------------------------------------------------------------
 
 test("DeepSeek query building: ≤128 code points, native operators, no split surrogates", async () => {
-	const { buildDeepseekQuery, DEEPSEEK_MAX_QUERY_CHARS } = await import("../src/providers/deepseek.mjs");
+	const { buildDeepseekQuery, DEEPSEEK_MAX_QUERY_CHARS } = await import("../packages/core/src/providers/deepseek.mjs");
 	const q = buildDeepseekQuery(`${"最新动态😀".repeat(60)}`, { domains: ["a.com", "b.org"], excludeDomains: ["csdn.net"], recency: "week" });
 	assert.ok(Array.from(q).length <= DEEPSEEK_MAX_QUERY_CHARS);
 	assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(q));
@@ -685,7 +685,7 @@ test("DeepSeek query building: ≤128 code points, native operators, no split su
 });
 
 test("DeepSeek gating: generic DEEPSEEK_API_KEY is on-demand only; free-web key joins auto", async () => {
-	const { loadConfig, getDefaultSearchProviders, getProviderStatuses } = await import("../src/config.mjs");
+	const { loadConfig, getDefaultSearchProviders, getProviderStatuses } = await import("../packages/core/src/config.mjs");
 	const saved = { g: process.env.DEEPSEEK_API_KEY, e: process.env.FREE_WEB_DEEPSEEK_API_KEY, c: process.env.FREE_WEB_CONFIG };
 	process.env.FREE_WEB_CONFIG = path.join(TMP, "no-config.json");
 	try {
@@ -710,7 +710,7 @@ test("DeepSeek gating: generic DEEPSEEK_API_KEY is on-demand only; free-web key 
 });
 
 test("DeepSeek search/fetch: request shape, summary snippets, dates, error hints, fetch chain placement", async () => {
-	const { searchDeepseek } = await import("../src/providers/deepseek.mjs");
+	const { searchDeepseek } = await import("../packages/core/src/providers/deepseek.mjs");
 	let lastBody;
 	const mock = installFetch([
 		[/api\.deepseek\.com\/v1\/tools\/search/, (_u, init) => {
@@ -752,7 +752,7 @@ test("DeepSeek search/fetch: request shape, summary snippets, dates, error hints
 // ---------------------------------------------------------------------------
 
 test("update check: version compare, due logic, notice wording, background fetch writes state", async () => {
-	const uc = await import("../src/update-check.mjs");
+	const uc = await import("../packages/cli/src/update-check.mjs");
 	assert.equal(uc.compareVersions("0.3.1", "0.3.0"), 1);
 	assert.equal(uc.compareVersions("0.3.0", "0.3.0"), 0);
 	assert.equal(uc.compareVersions("0.3.0-beta.1", "0.3.0"), -1);
@@ -769,8 +769,8 @@ test("update check: version compare, due logic, notice wording, background fetch
 	const gitDir = fs.mkdtempSync(path.join(TMP, "inst-"));
 	fs.mkdirSync(path.join(gitDir, ".git"));
 	assert.equal(uc.updateNotice({ currentVersion: "0.3.0", installDir: gitDir, state: { latestVersion: "0.3.0" } }), null);
-	assert.match(uc.updateNotice({ currentVersion: "0.3.0", installDir: gitDir, state: { latestVersion: "0.3.1" } }), new RegExp(`v0\\.3\\.1 is available.*git -C ${gitDir} pull --ff-only.*FREE_WEB_NO_UPDATE_CHECK=1`));
-	assert.match(uc.updateNotice({ currentVersion: "0.3.0", installDir: TMP + "/nope", state: { latestVersion: "1.0.0" } }), /npm i -g github:mameikagou\/free-web/);
+	assert.match(uc.updateNotice({ currentVersion: "0.3.0", installDir: gitDir, state: { latestVersion: "0.3.1" } }), new RegExp(`v0\\.3\\.1 is available.*git -C ${gitDir} pull --ff-only.*OMS_NO_UPDATE_CHECK=1`));
+	assert.match(uc.updateNotice({ currentVersion: "0.3.0", installDir: TMP + "/nope", state: { latestVersion: "1.0.0" } }), /npm i -g github:mameikagou\/oh-my-search/);
 
 	const v = await uc.runUpdateCheck({ fetchImpl: async () => jsonResponse({ version: "9.9.9" }) });
 	assert.equal(v, "9.9.9");
@@ -797,9 +797,10 @@ test("two-level help: compact main page, per-command pages, config page rendered
 	assert.match(fetchHelp, /--offset/);
 	assert.doesNotMatch(fetchHelp, /fxtwitter|\| github/);
 	const cfg = run("help", "config");
-	const { PROVIDER_CATALOG } = await import("../src/config.mjs");
+	const { PROVIDER_CATALOG } = await import("../packages/core/src/config.mjs");
 	for (const p of PROVIDER_CATALOG) if (p.envVar) assert.ok(cfg.includes(p.envVar), p.envVar);
-	assert.match(cfg, /FREE_WEB_GITHUB_USE_GH_CLI=1.*Default OFF/);
-	assert.match(cfg, /FREE_WEB_NO_UPDATE_CHECK=1/);
+	assert.match(cfg, /OMS_GITHUB_USE_GH_CLI=1.*Default OFF/);
+	assert.match(cfg, /OMS_NO_UPDATE_CHECK=1/);
+	assert.match(cfg, /FREE_WEB_/, "legacy env names are still documented");
 	assert.equal(run("config", "--help"), cfg);
 });

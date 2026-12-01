@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="84" viewBox="0 0 440 84" role="img" aria-label="oh-my-search">
+  <defs>
+    <linearGradient id="ring-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="52%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="card-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1c2330"/>
+      <stop offset="100%" stop-color="#11161d"/>
+    </linearGradient>
+    <radialGradient id="core-glow-dark" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g transform="translate(10, 10)">
+    <rect x="0" y="0" width="64" height="64" rx="16" fill="url(#card-dark)" stroke="#30363d" stroke-width="1.25"/>
+    <circle cx="33" cy="30" r="11" fill="url(#core-glow-dark)"/>
+    <!-- Open-left lens ring -->
+    <path d="M 23.2 19.6 A 14 14 0 1 1 23.2 40.4" fill="none" stroke="url(#ring-dark)" stroke-width="3.6" stroke-linecap="round"/>
+    <!-- Three converging source rays -->
+    <path d="M15.2 22 L27.2 27.6 M13.4 30 L26.8 30 M15.2 38 L27.2 32.4" stroke="#94a3b8" stroke-opacity="0.6" stroke-width="1.5" stroke-linecap="round"/>
+    <!-- Source nodes -->
+    <circle cx="12" cy="20.6" r="2.2" fill="#38bdf8"/>
+    <circle cx="9.8" cy="30" r="2.2" fill="#818cf8"/>
+    <circle cx="12" cy="39.4" r="2.2" fill="#10b981"/>
+    <!-- Focused answer core -->
+    <circle cx="33" cy="30" r="4" fill="#10b981"/>
+    <!-- Lens handle -->
+    <path d="M43.4 40.4 L51.8 48.8" stroke="url(#ring-dark)" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <text x="92" y="45" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="37" font-weight="800" letter-spacing="-0.8" fill="#f0f6fc">oh-my-<tspan fill="#38bdf8">search</tspan></text>
+  <text x="94" y="66" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="11.5" font-weight="500" letter-spacing="1.2" fill="#8b949e">ZERO-DEP · MULTI-SOURCE · AGENT-READY</text>
+</svg>

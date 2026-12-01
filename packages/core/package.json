@@ -1,0 +1,24 @@
+{
+  "name": "@oh-my-search/core",
+  "version": "0.4.0",
+  "description": "oh-my-search core: zero-dependency multi-source web search and clean page fetch as a plain ESM API (no CLI, no MCP).",
+  "type": "module",
+  "license": "MIT",
+  "author": "mameikagou",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mameikagou/oh-my-search.git",
+    "directory": "packages/core"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src"
+  ],
+  "sideEffects": false
+}

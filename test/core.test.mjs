@@ -4,29 +4,29 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { getDefaultSearchProviders, getProviderStatuses, loadConfig } from "../src/config.mjs";
-import { decodeDdgUrl, htmlToMarkdown, isBlockedOrThinContent, parseDdgHtml } from "../src/html.mjs";
-import { decodeResponseBuffer, normalizeUrlForDedup, parseSseOrJsonRpc } from "../src/http.mjs";
-import { resolveProviderList } from "../src/index.mjs";
-import { mergeMultiHits, normalizeTitleFingerprint, runProvidersWithSoftQuorum } from "../src/merge.mjs";
-import { parseArxivAtomXml } from "../src/providers/arxiv.mjs";
-import { parseBaiduSearchResponse, searchBaidu } from "../src/providers/baidu.mjs";
-import { filterExaByDomains, parseExaMcpBody } from "../src/providers/exa.mjs";
+import { getDefaultSearchProviders, getProviderStatuses, loadConfig } from "../packages/core/src/config.mjs";
+import { decodeDdgUrl, htmlToMarkdown, isBlockedOrThinContent, parseDdgHtml } from "../packages/core/src/html.mjs";
+import { decodeResponseBuffer, normalizeUrlForDedup, parseSseOrJsonRpc } from "../packages/core/src/http.mjs";
+import { resolveProviderList } from "../packages/core/src/index.mjs";
+import { mergeMultiHits, normalizeTitleFingerprint, runProvidersWithSoftQuorum } from "../packages/core/src/merge.mjs";
+import { parseArxivAtomXml } from "../packages/core/src/providers/arxiv.mjs";
+import { parseBaiduSearchResponse, searchBaidu } from "../packages/core/src/providers/baidu.mjs";
+import { filterExaByDomains, parseExaMcpBody } from "../packages/core/src/providers/exa.mjs";
 import {
 	canonicalizeXStatusUrl,
 	isXDomainUrl,
 	isXNoiseUrl,
 	parseFxTwitterResponse,
 	parseXStatusUrl,
-} from "../src/providers/fxtwitter.mjs";
-import { parseGithubIssuesResponse, parseGithubReposResponse } from "../src/providers/github.mjs";
-import { parseHnResponse } from "../src/providers/hn.mjs";
-import { parseJinaReaderBody } from "../src/providers/jina.mjs";
-import { parseSearxngResponse, searchSearxng } from "../src/providers/searxng.mjs";
-import { parseSov2exResponse } from "../src/providers/sov2ex.mjs";
-import { parseTavilySearchResponse, searchTavily } from "../src/providers/tavily.mjs";
-import { parseWikipediaResponse } from "../src/providers/wikipedia.mjs";
-import { parseSearchQuery, resolveVerticalRoute } from "../src/query.mjs";
+} from "../packages/core/src/providers/fxtwitter.mjs";
+import { parseGithubIssuesResponse, parseGithubReposResponse } from "../packages/core/src/providers/github.mjs";
+import { parseHnResponse } from "../packages/core/src/providers/hn.mjs";
+import { parseJinaReaderBody } from "../packages/core/src/providers/jina.mjs";
+import { parseSearxngResponse, searchSearxng } from "../packages/core/src/providers/searxng.mjs";
+import { parseSov2exResponse } from "../packages/core/src/providers/sov2ex.mjs";
+import { parseTavilySearchResponse, searchTavily } from "../packages/core/src/providers/tavily.mjs";
+import { parseWikipediaResponse } from "../packages/core/src/providers/wikipedia.mjs";
+import { parseSearchQuery, resolveVerticalRoute } from "../packages/core/src/query.mjs";
 
 test("token-based providers stay off by default and auto-enable when keys exist", () => {
 	const emptyCfg = { keys: { keenable: "", parallel: "", tavily: "", baidu: "" }, clientName: "free-web" };

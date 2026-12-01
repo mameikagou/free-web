@@ -1,138 +1,170 @@
-# free-web
+<div align="center">
 
-[简体中文](./README.zh-CN.md)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+  <img alt="oh-my-search" src="assets/logo-dark.svg" width="420">
+</picture>
 
-A minimal, **zero-dependency** Node.js CLI & library that aggregates free web search and page extraction channels in parallel.
+<p>
+  <strong>Zero-dependency multi-source web search &amp; clean page fetch for humans and AI agents.</strong><br>
+  Decoupled <strong>CLI</strong>, <strong>Stdio MCP Server</strong>, <strong>Pi Extension</strong>, and <strong>ESM Core</strong> — works out of the box with no API keys.
+</p>
 
-- **Zero dependencies** — pure Node.js ESM (`node >= 20`, no `node_modules`).
-- **Works out of the box** — no API keys, no accounts, no setup needed.
-- **Token providers stay OFF by default** — optional free-tier APIs (`tavily`, `baidu`) only activate when you set their token. The paid `deepseek` tools API never joins by default unless you give free-web its own key.
-- **Consensus-first merging + soft quorum** — fires providers concurrently, ranks cross-confirmed URLs first, and never hangs on one slow upstream.
-- **Built for both humans and AI agents** — compact Markdown by default, `--json` for scripts, plus a drop-in [`SKILL.md`](./SKILL.md).
+<p>
+  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.4.0-2563eb?style=flat-square" alt="version"></a>
+  <img src="https://img.shields.io/badge/node-%3E%3D20-059669?style=flat-square" alt="node >=20">
+  <img src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square" alt="zero dependencies">
+  <img src="https://img.shields.io/badge/providers-15-6366f1?style=flat-square" alt="15 providers">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT license"></a>
+</p>
 
-## Quick Start
+<p>
+  <a href="README.zh-CN.md">简体中文</a>
+  &nbsp;·&nbsp;
+  <a href="#quick-start">Quick Start</a>
+  &nbsp;·&nbsp;
+  <a href="#mcp-server">MCP Server</a>
+  &nbsp;·&nbsp;
+  <a href="#packages">Packages</a>
+  &nbsp;·&nbsp;
+  <a href="#providers">Providers</a>
+  &nbsp;·&nbsp;
+  <a href="SKILL.md">SKILL.md</a>
+</p>
 
-Run directly without cloning or installing:
+</div>
 
-```bash
-npx github:mameikagou/free-web search "Node.js 24 LTS features"
-```
+> **Origin** — Google Antigravity's built-in search runs a small model to summarize results and never returns raw web content. Pairing a flagship model like Gemini 4 Neon with Antigravity's native search felt like **"Lü Bu riding a dog"** (*吕布骑狗* — a top-tier warrior crippled by an absurdly weak mount). So I wired together a handful of free search and extraction backends, and it ended up completely outclassing search-giant Google's own agent search. That's how **`oh-my-search`** was born.
 
-Or install globally:
-
-```bash
-npm i -g github:mameikagou/free-web
-
-free-web search "Claude Opus pricing"
-free-web fetch "https://nodejs.org/en/about/previous-releases" --objective "Node 24 LTS dates"
-free-web providers
-```
-
-Or clone and run straight with `node` (zero `npm install` needed):
-
-```bash
-git clone https://github.com/mameikagou/free-web.git
-node free-web/bin/free-web.mjs search "TypeScript 5.8 release notes"
-```
-
-## Providers
-
-| Provider | Default | Auth Needed | Capabilities | Notes |
-| --- | --- | --- | --- | --- |
-| **`keenable`** | **ON** | None | Search + Fetch | Free `/v1/search/public` & `/v1/fetch/public` (~400–800ms, 1,000 req/h/IP). Optional `KEENABLE_API_KEY` upgrades to 100k/mo free tier. |
-| **`parallel`** | **ON** | None | Search + Fetch | Free public MCP (`mcp.parallel.ai/mcp` with `search.parallel.ai/mcp` fallback). Auto 10m cooldown on anonymous `429`. Optional `PARALLEL_API_KEY` switches to native REST API. |
-| **`exa`** | **ON** | None | Search | Free public MCP (`web_search_exa`). Strong on docs, GitHub, and Chinese tech/WeChat/Zhihu/Linux.do/V2EX pages. |
-| **`ddg`** | Fallback | None | Search | DuckDuckGo HTML fallback — only invoked automatically if all primary sources fail, or via `--provider ddg`. |
-| **`v2ex`** | On-demand | None | Search | Keyless SOV2EX search for V2EX topics & reply highlights (auto-routed on `site:v2ex.com` / `--domain v2ex.com`, or `--provider v2ex`). |
-| **`hn`** | On-demand | None | Search | Keyless Hacker News Algolia search for stories & comments (auto-routed on `site:news.ycombinator.com`, or `--provider hn`). |
-| **`github`** | On-demand / Auto-fetch | None | Search + Fetch | Keyless repo & issue/PR search (auto-routed on `site:github.com[/owner/repo]`); `fetch` on issue/PR/release/file URLs returns structured state, latest comments & commits (anonymous REST: 60 req/h; `GITHUB_TOKEN` → 5,000/h). |
-| **`arxiv`** | On-demand | None | Search | Keyless arXiv paper search with authors & PDF links (auto-routed on `site:arxiv.org`, or `--provider arxiv`). |
-| **`wikipedia`** | On-demand | None | Search | Keyless Wikipedia search with auto EN/ZH detection (auto-routed on `site:wikipedia.org`, or `--provider wiki`). |
-| **`fxtwitter`** | Auto-fetch | None | Fetch | Keyless X/Twitter post reader (auto-used by `fetch` on `x.com` / `twitter.com` status URLs). |
-| **`jina`** | Fetch fallback | None | Fetch | Keyless `r.jina.ai` Markdown reader fallback in the `fetch` chain (optional `JINA_API_KEY` lifts 20 RPM cap). |
-| **`tavily`** | **OFF** | `TAVILY_API_KEY` | Search + Fetch | Auto-joins default pool once token is set (1,000 free credits/mo). |
-| **`baidu`** | **OFF** | `BAIDU_API_KEY` | Search | Baidu Qianfan v2 AI Search — auto-joins default pool once token is set (1,500 free req/mo, strong on Chinese forums & Tieba). |
-| **`searxng`** | **OFF** | `SEARXNG_ENDPOINT` | Search | Self-hosted SearXNG JSON API — auto-joins default pool once endpoint is configured (optional Bearer or Basic auth). |
-| **`deepseek`** | **OFF (paid)** | `FREE_WEB_DEEPSEEK_API_KEY` | Search + Fetch | DeepSeek tools API, **¥5 / 1k requests, no free tier**. A generic `DEEPSEEK_API_KEY` only enables explicit `--provider deepseek`; the dedicated key (or `deepseekApiKey` in config) adds it to the default pool and fetch fallback. |
-
-Check what is currently active on your machine:
-
-```bash
-free-web providers
-```
-
-## Usage
-
-> The complete, always-current list of flags and environment variables lives in `free-web --help` → `free-web <command> --help` → `free-web help config` (all env vars / config keys); provider status, quotas and signup links in `free-web providers`. This README only covers the essentials.
-
-```bash
-# Search: keyless multi-source pool, consensus-first ranking
-free-web search "NVIDIA Q3 FY27 earnings"
-free-web search "site:v2ex.com Claude Code"            # site: auto-routes to vertical indexes
-free-web search vite hmr not working -site:csdn.net    # -site: excludes; CLI flags/error codes can be searched unquoted
-free-web search "CVE advisory" --recency week --json
-
-# Fetch: clean Markdown, routing is automatic (leave --provider unset)
-free-web fetch "https://example.com/long-article"                  # footer shows total length + next --offset
-free-web fetch "https://example.com/long-article" --offset 12000   # served from the 10-minute local cache
-free-web fetch "https://github.com/owner/repo/pull/123"            # state, latest comments/commits, maintainer tags
-free-web fetch "https://github.com/owner/repo/blob/main/src/x.ts#L10-L40"
-free-web fetch "https://docs.example.com/api" --objective "rate limits and auth headers"
-```
-
-Principles:
-
-- **Default to `auto`.** Search pools and fetch routes (X/Twitter posts, GitHub issues/PRs/releases/files, JS-heavy pages) are picked automatically; `--provider` is for troubleshooting.
-- **Pagination is honest.** The fetch footer (and `--json` fields `totalChars` / `offset` / `nextOffset` / `hasMore` / `upstreamTruncated`) tells you exactly how much text exists and where to continue.
-- **Update hint.** At most once a day a detached background check reads the latest `package.json` from GitHub; when a newer version exists, one line on stderr tells you how to update. It never blocks a command; disable with `FREE_WEB_NO_UPDATE_CHECK=1`.
-- **Keys are optional.** Everything works keyless. Add free-tier keys (env vars or `~/.config/free-web/config.json`, mode `0600`) only to lift rate limits or add sources — `free-web providers` lists the env var names and signup pages.
-- **GitHub credentials are never read implicitly.** Set `GITHUB_TOKEN` for 5,000 req/h, or `FREE_WEB_GITHUB_USE_GH_CLI=1` to reuse an existing `gh auth login` (off by default; `gh auth token` is not invoked otherwise).
-
-> Tip for AI agents: [`SKILL.md`](./SKILL.md) includes onboarding guidance for optional free-tier keys.
-
-### Proxy Support
-
-If `HTTP_PROXY` / `HTTPS_PROXY` is set in your shell on Node `>= 22.16` (including Node 24), the CLI automatically enables Node's native `NODE_USE_ENV_PROXY=1` — no extra proxy package needed.
-
-### Programmatic API
-
-```js
-import { search, fetchPage, getProviderStatuses } from "free-web";
-
-const res = await search("WebAssembly component model", { num: 6, recency: "month" });
-console.log(res.providers, res.hits);
-
-const page = await fetchPage(res.hits[0].url, { maxChars: 6000 });
-console.log(page.title, page.source, page.content, page.totalChars, page.nextOffset);
-// next window (served from cache): fetchPage(url, { maxChars: 6000, offset: page.nextOffset })
-```
+---
 
 ## Architecture
 
-Intentionally small, zero runtime dependencies:
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
+  <img alt="oh-my-search architecture" src="assets/architecture-dark.svg" width="840">
+</picture>
+</div>
 
-```text
-bin/free-web.mjs         CLI (per-subcommand arg parsing, Markdown/JSON output, proxy bootstrap)
-integrations/pi/         Pi extension (web_search / fetch_content) — symlink into your Pi extensions dir
-src/
-├── index.mjs            search(), fetchPage(), provider resolution, hit post-processing
-├── cache.mjs            10-minute two-tier page cache (memory LRU + 0600 files, atomic writes)
-├── content.mjs          Windowing/pagination, GitHub line anchors, page footer
-├── cli-args.mjs         Lenient search / strict fetch argument parsing
-├── query.mjs            site: / -site: directives, vertical routing
-├── config.mjs           Env + ~/.config/free-web/config.json + opt-in gating
-├── http.mjs / html.mjs  Safe fetch, HTML→Markdown, snippet cleaning
-├── merge.mjs            Soft-quorum runner + consensus-first dedup merger
-├── update-check.mjs     Non-blocking daily "new version" hint
-└── providers/           One small adapter per source (incl. github-fetch.mjs for structured GitHub reads)
-```
+## Why `oh-my-search`?
 
-## Development
+- **Zero dependencies, zero install friction** — pure Node.js (`>= 20`) ESM. Works straight from `git clone` with no `node_modules` required.
+- **Cleanly decoupled surfaces** — [`@oh-my-search/core`](packages/core), [`@oh-my-search/cli`](packages/cli), and [`@oh-my-search/mcp`](packages/mcp) are isolated workspace packages. CLI never imports MCP code; MCP never drags in CLI chrome.
+- **Multi-source consensus + vertical fast-paths** — races free general engines (`Exa`, `Keenable`, `Parallel`, `DDG`) with quorum merging, recency bucketing, and low-SNR host demotion; auto-routes `site:` queries directly to native APIs (`GitHub`, `Hacker News`, `arXiv`, `Wikipedia`, `V2EX`).
+- **Agent-grade page fetching** — structured native reads for GitHub Issues/PRs/Releases/Blobs (with `#L10-L40` line slices & `ETag 304` zero-quota caching) and X/Twitter posts (`FxTwitter`), clean Markdown cascade (`local → keenable → parallel → jina`), honest `--offset` pagination from a 10-minute full-doc cache, and **local zero-dependency BM25 `--objective` extraction** on any page.
+- **Shell-safe for coding agents** — searches with raw CLI flags (`--dangerously-skip-permissions`), error codes, and `-site:csdn.net` work unquoted without breaking option parsing.
+
+---
+
+## Quick Start
+
+### Install
 
 ```bash
-npm test
+# Install globally directly from GitHub (gives you: oh-my-search, oms, oh-my-search-mcp, oms-mcp, and legacy free-web)
+npm i -g github:mameikagou/oh-my-search
+
+# Or clone and run directly with ZERO npm install
+git clone https://github.com/mameikagou/oh-my-search.git
+node oh-my-search/packages/cli/bin/oh-my-search.mjs search "Node.js 24 release notes"
 ```
+
+### Everyday CLI (`oms` / `oh-my-search`)
+
+```bash
+# Multi-source keyless search (consensus-ranked)
+oms search "Model Context Protocol stdio spec"
+
+# site: vertical fast-path & -site: exclusion (flags & error codes need no quoting)
+oms search site:github.com/pingdotgg/t3code usage limits
+oms search --dangerously-skip-permissions claude code -site:csdn.net
+
+# Time-sensitive queries with recency bucketing
+oms search "Anthropic latest release" --recency week
+
+# Clean Markdown fetch + honest pagination + local BM25 objective extraction
+oms fetch "https://github.com/pingdotgg/t3code/pull/43026"
+oms fetch "https://docs.python.org/3/library/asyncio.html" --objective "TaskGroup exception handling"
+oms fetch "https://docs.python.org/3/library/asyncio.html" --offset 8000
+
+# Inspect active providers, quotas, env vars, and check/apply updates
+oms providers
+oms help config
+oms update --check
+```
+
+> **Single source of truth for flags & config:** run `oms --help` → `oms <command> --help` → `oms help config`.
+
+---
+
+## MCP Server
+
+`@oh-my-search/mcp` is a standalone, zero-dependency Stdio MCP server (`JSON-RPC 2.0` over NDJSON) exposing `web_search` and `fetch_content` with cancellation (`notifications/cancelled`) and optional `--tools search,fetch` filtering.
+
+Add it to **Claude Code**, **Cursor**, **Windsurf**, **Codex**, or any MCP client:
+
+```json
+{
+  "mcpServers": {
+    "oh-my-search": {
+      "command": "oh-my-search-mcp"
+    }
+  }
+}
+```
+
+Or run directly from a local clone without global install:
+
+```json
+{
+  "mcpServers": {
+    "oh-my-search": {
+      "command": "node",
+      "args": ["/path/to/oh-my-search/packages/mcp/bin/oh-my-search-mcp.mjs"]
+    }
+  }
+}
+```
+
+---
+
+## AI Agent Integrations
+
+- **Agent Skill (`SKILL.md`)** — symlink or copy this repo into `~/.agents/skills/oh-my-search` (or `~/.claude/skills/oh-my-search`). See [`SKILL.md`](SKILL.md).
+- **Pi Coding Agent Extension** — symlink [`integrations/pi/oh-my-search.ts`](integrations/pi/oh-my-search.ts) into `~/.pi/agent/extensions/oh-my-search.ts` for native `web_search` & `fetch_content` tools.
+
+---
+
+## Packages
+
+| Package | Path | Entrypoint / Bin | Responsibility |
+| --- | --- | --- | --- |
+| `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API (`searchWeb`, `fetchPage`, `runWebSearch`, `runFetchContent`) | Search routing, quorum merge, BM25 `--objective`, cache, ETag, 15 providers. Zero CLI, zero MCP. |
+| `@oh-my-search/cli` | [`packages/cli`](packages/cli) | `oh-my-search`, `oms` | Argument parser, two-level `--help`, terminal formatting, `update [--check]`. Zero MCP imports. |
+| `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp`, `oms-mcp` | Standalone Stdio MCP server (`web_search`, `fetch_content`). Zero CLI imports. |
+| Pi Extension | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | Native Pi agent tool adapter over core (plus `free-web.ts` compat shim). |
+
+> **Upgrading from `free-web`?** Fully backward-compatible: `free-web` binary alias, `FREE_WEB_*` env vars, and `~/.config/free-web/config.json` continue to work automatically (`OMS_*` and `~/.config/oh-my-search/config.json` take precedence).
+
+---
+
+## Providers
+
+Run `oms providers` or `oms help config` for live status, exact env vars, config keys, and free-tier signup links.
+
+| Category | Providers | Notes |
+| --- | --- | --- |
+| **Zero-Key General Pool** | `keenable`, `exa` (anon), `parallel` (MCP), `ddg` | Enabled out of the box, parallel fan-out + consensus merge |
+| **Zero-Key Vertical Fast-Path** | `github`, `hn` (Algolia), `arxiv`, `wikipedia`, `v2ex`, `fxtwitter` | Auto-routed on matching `site:` or URL; GitHub supports `ETag 304` + optional `GITHUB_TOKEN` / `OMS_GITHUB_USE_GH_CLI=1` |
+| **Zero-Key Fetch Cascade** | `local`, `keenable`, `parallel`, `jina` | Clean Markdown extraction + GBK/GB18030 decoding + anti-bot fallback |
+| **Optional Free-Tier BYOK** | `exa` (API key), `tavily`, `parallel` (REST), `baidu` | Off until you add a key — boosts recall and avoids anonymous rate limits |
+| **Self-Hosted / Paid Opt-In** | `searxng`, `deepseek` | `searxng` via `SEARXNG_URL`; `deepseek` (paid ¥5/1k) stays opt-in only |
+
+---
 
 ## License
 
-[MIT](./LICENSE)
+[MIT](LICENSE)

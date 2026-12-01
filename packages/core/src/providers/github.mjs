@@ -1,0 +1,135 @@
+import { fetchText, normalizeDateTag, recencyToIsoDate } from "../http.mjs";
+import { resolveGithubToken } from "./github-fetch.mjs";
+
+const GH_REPOS_URL = "https://api.github.com/search/repositories";
+const GH_ISSUES_URL = "https://api.github.com/search/issues";
+
+function extractGithubRepoScope(rawQuery) {
+	const m = String(rawQuery || "").match(/site:(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
+	if (!m) return null;
+	const candidate = m[1].replace(/\/+$/, "");
+	const [owner, repo] = candidate.split("/");
+	const reserved = new Set(["topics", "search", "explore", "issues", "pulls", "marketplace", "orgs", "users"]);
+	if (!owner || !repo || reserved.has(owner.toLowerCase())) return null;
+	return `${owner}/${repo}`;
+}
+
+function cleanSnippet(text, maxLen = 500) {
+	return String(text || "")
+		.replace(/\r\n?/g, "\n")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, maxLen);
+}
+
+export function parseGithubReposResponse(parsed) {
+	return (parsed?.items || [])
+		.map((r) => {
+			if (!r?.html_url) return null;
+			const meta = [];
+			if (typeof r.stargazers_count === "number") meta.push(`★${r.stargazers_count}`);
+			if (r.language) meta.push(r.language);
+			if (r.archived) meta.push("archived");
+			const desc = cleanSnippet(r.description, 450);
+			return {
+				title: r.full_name || r.name || r.html_url,
+				url: r.html_url,
+				snippet: [meta.length ? `[repo · ${meta.join(" · ")}]` : "[repo]", desc].filter(Boolean).join(" "),
+				// Repos have no publication date; pushed_at is "last activity".
+				publishedAt: "",
+				updatedAt: normalizeDateTag(r.pushed_at || r.updated_at) || undefined,
+				sources: ["github"],
+			};
+		})
+		.filter(Boolean);
+}
+
+export function parseGithubIssuesResponse(parsed) {
+	return (parsed?.items || [])
+		.map((item) => {
+			if (!item?.html_url) return null;
+			const kind = item.pull_request ? "PR" : "issue";
+			const repoMatch = String(item.repository_url || "").match(/\/repos\/([^/]+\/[^/]+)$/);
+			const repo = repoMatch ? repoMatch[1] : "";
+			const meta = [kind, item.state, repo, typeof item.comments === "number" ? `${item.comments} comments` : ""].filter(Boolean);
+			const body = cleanSnippet(item.body, 420);
+			return {
+				title: `${repo ? `${repo}#${item.number}: ` : ""}${String(item.title || "").trim()}`.trim(),
+				url: item.html_url,
+				snippet: [`[${meta.join(" · ")}]`, body].filter(Boolean).join(" "),
+				publishedAt: normalizeDateTag(item.created_at),
+				updatedAt: normalizeDateTag(item.updated_at) || undefined,
+				sources: ["github"],
+			};
+		})
+		.filter(Boolean);
+}
+
+async function fetchGithubSearch(endpoint, q, perPage, config, signal, token) {
+	const url = new URL(endpoint);
+	url.searchParams.set("q", q);
+	url.searchParams.set("per_page", String(Math.max(1, Math.min(20, perPage))));
+
+	const headers = {
+		accept: "application/vnd.github+json",
+		"user-agent": config?.clientName || "oh-my-search/0.4",
+		"x-github-api-version": "2022-11-28",
+	};
+	if (token) {
+		headers.authorization = `Bearer ${token}`;
+	}
+
+	const { response, body } = await fetchText(url.href, {
+		method: "GET",
+		headers,
+		timeoutMs: 10000,
+		signal,
+	});
+	if (response.status === 403 || response.status === 429) {
+		throw new Error("GitHub search rate limit reached (set GITHUB_TOKEN, or OMS_GITHUB_USE_GH_CLI=1 to reuse a gh login, for 30 req/min)");
+	}
+	if (!response.ok) {
+		throw new Error(`HTTP ${response.status}: ${body.slice(0, 180)}`);
+	}
+	return JSON.parse(body);
+}
+
+export async function searchGithub(query, opts) {
+	const { config, num = 8, recency, rawQuery, signal } = opts;
+	const repoScope = extractGithubRepoScope(rawQuery);
+	const afterDate = recencyToIsoDate(recency);
+	const { token } = await resolveGithubToken(config);
+
+	// When scoped to a specific repo (e.g. site:github.com/owner/repo), search issues/PRs directly.
+	if (repoScope) {
+		const parts = [query, `repo:${repoScope}`];
+		if (afterDate) parts.push(`updated:>=${afterDate}`);
+		const issueData = await fetchGithubSearch(GH_ISSUES_URL, parts.filter(Boolean).join(" "), num, config, signal, token);
+		return { provider: "github", hits: parseGithubIssuesResponse(issueData).slice(0, num) };
+	}
+
+	const repoQ = [query, afterDate ? `pushed:>=${afterDate}` : ""].filter(Boolean).join(" ");
+	const issueQ = [query, afterDate ? `updated:>=${afterDate}` : ""].filter(Boolean).join(" ");
+	const half = Math.max(3, Math.ceil(num * 0.6));
+
+	const [reposRes, issuesRes] = await Promise.allSettled([
+		fetchGithubSearch(GH_REPOS_URL, repoQ, half, config, signal, token),
+		fetchGithubSearch(GH_ISSUES_URL, issueQ, half, config, signal, token),
+	]);
+
+	const repoHits = reposRes.status === "fulfilled" ? parseGithubReposResponse(reposRes.value) : [];
+	const issueHits = issuesRes.status === "fulfilled" ? parseGithubIssuesResponse(issuesRes.value) : [];
+
+	if (reposRes.status === "rejected" && issuesRes.status === "rejected") {
+		throw new Error(reposRes.reason?.message || issuesRes.reason?.message || "GitHub search failed");
+	}
+
+	// Interleave repositories and issues/PRs for balanced recall.
+	const merged = [];
+	const maxLen = Math.max(repoHits.length, issueHits.length);
+	for (let i = 0; i < maxLen && merged.length < num; i++) {
+		if (i < repoHits.length && merged.length < num) merged.push(repoHits[i]);
+		if (i < issueHits.length && merged.length < num) merged.push(issueHits[i]);
+	}
+	return { provider: "github", hits: merged.slice(0, num) };
+}

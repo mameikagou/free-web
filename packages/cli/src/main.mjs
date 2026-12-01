@@ -1,0 +1,422 @@
+// oh-my-search command line. Frontend only: argument parsing, terminal formatting, help, update.
+// Everything else comes from @oh-my-search/core (resolved by ./core.mjs). No MCP code here.
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { FETCH_SPEC, parseArgs, PROVIDERS_SPEC, SEARCH_SPEC, UPDATE_SPEC } from "./cli-args.mjs";
+import core from "./core.mjs";
+import {
+	compareVersions,
+	detectInstall,
+	isUpdateCheckDisabled,
+	maybeScheduleUpdateCheck,
+	runUpdateCheck,
+	updateCommandFor,
+	updateNotice,
+} from "./update-check.mjs";
+
+const { clampText, fetchPage, formatDateTag, formatPageFooter, getConfigPath, getProviderStatuses, loadConfig, PROVIDER_CATALOG, search } =
+	core;
+
+const CLI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const CLI_VERSION = JSON.parse(fs.readFileSync(path.join(CLI_DIR, "package.json"), "utf8")).version;
+const NAME = "oh-my-search";
+const HELP_FOOTER = `More: ${NAME} <command> --help · ${NAME} help config`;
+
+export function printMainHelp() {
+	console.log(`${NAME} v${CLI_VERSION} (alias: oms) — zero-dependency multi-source web search & clean page fetch
+
+Commands:
+  search <query...>   multi-source search, consensus first            (alias: s)
+  fetch <url>         clean Markdown with honest pagination            (alias: f)
+  providers           active sources, quotas and optional keys         (alias: status)
+  update [--check]    check for / install a newer version
+  help config         environment variables, config file, optional keys
+
+Examples:
+  ${NAME} search "vite hmr broken" -site:csdn.net --recency month
+  ${NAME} search claude --dangerously-skip-permissions
+  ${NAME} fetch https://github.com/owner/repo/pull/123
+  ${NAME} fetch <url> --objective "refund policy"   # only the relevant passages
+
+Leave --provider unset: auto already routes X posts, GitHub issue/PR/release/file URLs and JS-heavy pages.
+MCP server is a separate package: npx -y @oh-my-search/mcp (or oh-my-search-mcp from this repo).
+${HELP_FOOTER}`);
+}
+
+function printSearchHelp() {
+	console.log(`${NAME} search <query...> [options]
+
+  -n, --num <1-20>         Max results (default 5–10 by pool size)
+  --domain <d1,d2>         Only these domains (inline site:example.com also works)
+  --exclude-domain <d,..>  Drop these domains (inline -site:example.com also works)
+  --recency <window>       day | week | month | year (dated results in the window rank first)
+  --max-snippet <chars>    Snippet length (default 600)
+  --json                   Machine-readable output
+  --provider <spec>        auto (default) | free | dual | comma list, e.g. keenable,exa,hn,github
+                           (see \`${NAME} providers\`; paid ones such as deepseek only when named or authorized)
+
+Unknown -x/--xxx words are searched literally (e.g. --dangerously-skip-permissions); words after -- always are.
+
+Examples:
+  ${NAME} search "rust async cancel" site:github.com
+  ${NAME} search 回滚 公告 --recency week -n 8
+  ${NAME} search "ERR_PNPM_PEER_DEP_ISSUES" -site:csdn.net --json`);
+}
+
+function printFetchHelp() {
+	console.log(`${NAME} fetch <url> [options]
+
+  --max-chars <n>          Window size, 500–40000 (default 12000)
+  --offset <n>             Continue reading at char n (the footer prints the next offset)
+  --objective <goal>       Only the passages relevant to the goal (output says when not applied)
+  --no-cache               Re-fetch now (bypasses and refreshes the 10-minute local page cache)
+  --raw                    Local fetch without HTML→Markdown cleanup
+  --json                   Machine-readable output (content + totalChars/offset/nextOffset/hasMore)
+  --provider <mode>        Troubleshooting only: auto (default) | local | keenable | parallel | jina | tavily | deepseek
+
+auto routes X/Twitter posts and GitHub issue/PR/release/file URLs (#L10-L40 anchors) by itself.
+
+Examples:
+  ${NAME} fetch https://github.com/owner/repo/blob/main/src/index.ts#L10-L60
+  ${NAME} fetch https://example.com/terms --objective "refund policy"
+  ${NAME} fetch https://example.com/long-post --offset 12000`);
+}
+
+function printProvidersHelp() {
+	console.log(`${NAME} providers [--json]   (alias: status)
+
+Lists every source with its status (on / on-demand / fallback / off), whether it is in the default
+search pool, search/fetch capability, env var, free quota and signup page. Paid sources are marked.
+Configure keys: ${NAME} help config`);
+}
+
+function printUpdateHelp() {
+	console.log(`${NAME} update [--check] [--force]
+
+  --check    Only ask GitHub for the latest version and print it next to yours (no changes)
+  --force    Run the update command even when no newer version is known
+
+Without flags: when a newer version exists, runs \`git pull --ff-only\` for a git checkout
+or \`npm i -g github:mameikagou/oh-my-search\` otherwise. Nothing ever updates on its own;
+the daily hint is read-only (silence it with OMS_NO_UPDATE_CHECK=1).`);
+}
+
+function printConfigHelp() {
+	const lines = [
+		`${NAME} configuration (all optional; ${NAME} works with no keys)`,
+		``,
+		`Config file: ${getConfigPath()}  (override path with OMS_CONFIG)`,
+		`  JSON object of the config keys below, e.g. { "keenableApiKey": "..." }. Env vars win over the file.`,
+		``,
+		`Provider keys (env var / config key — quota — signup):`,
+	];
+	for (const p of PROVIDER_CATALOG) {
+		if (!p.envVar && !p.configKey) continue;
+		const keys = [p.envVar, p.configKey].filter(Boolean).join(" / ");
+		lines.push(`  ${p.id.padEnd(9)} ${keys}`);
+		lines.push(`            ${p.freeQuota}${p.signupUrl ? ` — ${p.signupUrl}` : ""}`);
+	}
+	lines.push(
+		`  deepseek: a generic DEEPSEEK_API_KEY is only used with an explicit --provider deepseek (never by auto).`,
+		`  github: GH_TOKEN also works.`,
+		``,
+		`Behavior:`,
+		`  OMS_GITHUB_USE_GH_CLI=1   reuse \`gh auth token\` (config: githubUseGhCli). Default OFF: gh credentials are never read.`,
+		`  OMS_NO_CACHE=1            disable the 10-minute page cache (reads and writes)`,
+		`  OMS_CACHE_DIR=<dir>       cache/state location (default $XDG_CACHE_HOME/oh-my-search)`,
+		`  OMS_NO_UPDATE_CHECK=1     no daily "new version available" hint (read-only, never auto-updates)`,
+		`  config "rank": { "demoteHosts": [...], "preferHosts": [...] }   tune search ranking by host`,
+		`  SEARXNG_TOKEN, SEARXNG_BASIC_USERNAME/PASSWORD   auth for a self-hosted SearXNG endpoint`,
+		`  HTTPS_PROXY / HTTP_PROXY  honored automatically (Node ≥ 22.16)`,
+		`  Legacy FREE_WEB_* variables and ~/.config/free-web/config.json are still read (OMS_* wins).`,
+		``,
+		`Helping a user add a key: pick a source from \`${NAME} providers\`, open its signup page, then`,
+		`export the env var in their shell profile or add the config key to the file above (chmod 600).`,
+		`Paid sources (deepseek) bill per request — only enable them when the user asks.`,
+	);
+	console.log(lines.join("\n"));
+}
+
+const HELP_BY_TOPIC = {
+	search: printSearchHelp,
+	s: printSearchHelp,
+	fetch: printFetchHelp,
+	f: printFetchHelp,
+	providers: printProvidersHelp,
+	status: printProvidersHelp,
+	update: printUpdateHelp,
+	config: printConfigHelp,
+	env: printConfigHelp,
+};
+
+class UsageError extends Error {}
+
+function usageError(message) {
+	throw new UsageError(message);
+}
+
+function formatSearchMarkdown(result, maxSnippet) {
+	const providerLabel = result.providers.join("+");
+	const lines = [`# Search (${providerLabel}): ${result.query}`, ""];
+	if (result.excludeDomains?.length) {
+		lines.splice(1, 0, `Excluded: ${result.excludeDomains.join(", ")}`);
+	}
+	if (!result.hits.length) {
+		lines.push("(no results)");
+		return lines.join("\n");
+	}
+	result.hits.forEach((h, idx) => {
+		const title = String(h.title || h.url || "").replace(/\s+/g, " ").trim();
+		const snip = String(h.snippet || "").replace(/\s+/g, " ").trim().slice(0, maxSnippet);
+		const tag = Array.isArray(h.sources) && h.sources.length ? `[${h.sources.join("+")}] ` : "";
+		lines.push(`${idx + 1}. ${tag}**${title}**${formatDateTag(h)}`);
+		lines.push(`   URL: ${h.url}`);
+		if (snip) lines.push(`   ${snip}`);
+		lines.push("");
+	});
+	return clampText(lines.join("\n"), 14000);
+}
+
+function splitList(value) {
+	return value
+		? String(value).split(",").map((s) => s.trim()).filter(Boolean)
+		: undefined;
+}
+
+async function cmdSearch(argv) {
+	const parsed = parseArgs(argv, SEARCH_SPEC);
+	if (parsed.error) usageError(parsed.error);
+	const { flags, pos } = parsed;
+	if (parsed.help || pos.length === 0) {
+		printSearchHelp();
+		if (!parsed.help) process.exitCode = 2;
+		return;
+	}
+	for (const n of parsed.notices) console.error(`[note] ${n}`);
+
+	const query = pos.join(" ").trim();
+	const num = flags["-n"] ?? flags["--num"];
+	const maxSnippet = Math.max(100, Math.min(2000, Number(flags["--max-snippet"] ?? 600) || 600));
+	const recency = flags["--recency"] ? String(flags["--recency"]).toLowerCase() : undefined;
+	if (recency && !["day", "week", "month", "year"].includes(recency)) {
+		usageError(`Invalid --recency "${recency}" (use day, week, month, or year)`);
+	}
+
+	const result = await search(query, {
+		provider: flags["--provider"] || "auto",
+		num: num ? Number(num) : undefined,
+		domains: splitList(flags["--domain"]),
+		excludeDomains: splitList(flags["--exclude-domain"]),
+		recency,
+		maxSnippet,
+	});
+
+	if (result.errors.length && !flags["--json"]) {
+		console.error(`[warn] partial fallback (${result.errors.join(" | ")})`);
+	}
+	if (flags["--json"]) {
+		console.log(JSON.stringify(result, null, 2));
+		return;
+	}
+	console.log(formatSearchMarkdown(result, maxSnippet));
+}
+
+async function cmdFetch(argv) {
+	const parsed = parseArgs(argv, FETCH_SPEC);
+	if (parsed.error) usageError(parsed.error);
+	const { flags, pos } = parsed;
+	if (parsed.help || pos.length === 0) {
+		printFetchHelp();
+		if (!parsed.help) process.exitCode = 2;
+		return;
+	}
+	if (pos.length > 1) usageError(`fetch takes one URL (got ${pos.length}: ${pos.join(" ")})`);
+
+	const url = pos[0];
+	const maxChars = Math.max(500, Math.min(40000, Number(flags["--max-chars"] ?? 12000) || 12000));
+	const res = await fetchPage(url, {
+		provider: flags["--provider"] || "auto",
+		maxChars,
+		offset: flags["--offset"] ? Number(flags["--offset"]) : 0,
+		objective: flags["--objective"],
+		raw: Boolean(flags["--raw"]),
+		noCache: Boolean(flags["--no-cache"]),
+	});
+
+	if (flags["--json"]) {
+		console.log(JSON.stringify(res, null, 2));
+		return;
+	}
+	if (res.fallbacks.length) {
+		console.error(`[info] fetch fallback -> ${res.source} (${res.fallbacks.join(" | ")})`);
+	}
+	const header = [`# ${res.title}`, `URL: ${res.finalUrl}`, `Source: ${res.source}${res.cached ? " (cached)" : ""}`];
+	if (res.lineRange) header.push(`Lines: ${res.lineRange.from}–${res.lineRange.to} of ${res.lineRange.totalLines}`);
+	if (res.objectiveNote) header.push(`Note: ${res.objectiveNote}`);
+	let body = String(res.content || "").replace(/\s+$/, "");
+	if (!body && res.totalChars > 0 && res.offset >= res.totalChars) {
+		body = `(offset ${res.offset} is past the end; the document has ${res.totalChars} chars)`;
+	}
+	const footer = formatPageFooter(res, { style: "cli" });
+	console.log(`${header.join("\n")}\n\n${body}${footer ? `\n\n${footer}` : ""}`);
+}
+
+function cmdProviders(argv) {
+	const parsed = parseArgs(argv, PROVIDERS_SPEC);
+	if (parsed.error) usageError(parsed.error);
+	if (parsed.help) {
+		printProvidersHelp();
+		return;
+	}
+	const { flags } = parsed;
+	const config = loadConfig();
+	const rows = getProviderStatuses(config);
+	if (flags["--json"]) {
+		console.log(JSON.stringify({ configPath: getConfigPath(), providers: rows }, null, 2));
+		return;
+	}
+
+	console.log(`${NAME} providers (config: ${getConfigPath()})\n`);
+	console.log("Provider   Status               Default  Capabilities   Env Var");
+	console.log("---------  -------------------  -------  -------------  ----------------");
+	for (const r of rows) {
+		const caps = [r.supportsSearch ? "search" : null, r.supportsFetch ? "fetch" : null]
+			.filter(Boolean)
+			.join("+");
+		console.log(
+			`${r.id.padEnd(9)}  ${r.status.padEnd(19)}  ${(r.inDefaultPool ? "yes" : "no").padEnd(7)}  ${caps.padEnd(13)}  ${r.envVar || "-"}`,
+		);
+	}
+
+	const upgradeable = rows.filter((r) => !r.paid && r.signupUrl && !r.status.includes("keyed") && !r.status.includes("configured"));
+	if (upgradeable.length) {
+		console.log("\nOptional free-tier API keys (set env var or add to config file):");
+		for (const r of upgradeable) {
+			console.log(`  - ${r.id.padEnd(8)} ${r.envVar.padEnd(17)} ${r.signupUrl}  (${r.freeQuota})`);
+		}
+	}
+	const paid = rows.filter((r) => r.paid);
+	if (paid.length) {
+		console.log(`\nPaid (no free tier; never used by auto unless authorized for ${NAME}):`);
+		for (const r of paid) {
+			console.log(`  - ${r.id.padEnd(8)} ${r.envVar}  ${r.signupUrl}  (${r.freeQuota})`);
+		}
+	}
+	const gh = rows.find((r) => r.id === "github");
+	if (gh) {
+		console.log(`\nGitHub: ${gh.freeQuota}.`);
+		console.log(
+			config.github?.useGhCli
+				? "  OMS_GITHUB_USE_GH_CLI is ON: `gh auth token` is used when GITHUB_TOKEN/GH_TOKEN are unset."
+				: "  `gh auth token` is NOT read by default; set OMS_GITHUB_USE_GH_CLI=1 to reuse a local gh login.",
+		);
+	}
+	console.log(`\nAll env vars and config keys: ${NAME} help config`);
+}
+
+/**
+ * `update [--check] [--force]`: explicit, user-initiated only.
+ * deps (tests): { checkLatest, run, install }
+ */
+export async function cmdUpdate(argv, deps = {}) {
+	const parsed = parseArgs(argv, UPDATE_SPEC);
+	if (parsed.error) usageError(parsed.error);
+	if (parsed.help) {
+		printUpdateHelp();
+		return;
+	}
+	const { flags } = parsed;
+	const checkLatest = deps.checkLatest || (() => runUpdateCheck({ throwOnError: true }));
+	const install = deps.install || detectInstall(CLI_DIR);
+	const command = updateCommandFor(install);
+
+	let latest = null;
+	let checkError = null;
+	try {
+		latest = await checkLatest();
+	} catch (err) {
+		checkError = err?.message || String(err);
+	}
+	const newer = latest ? compareVersions(latest, CLI_VERSION) > 0 : false;
+	console.log(`${NAME} ${CLI_VERSION} (installed via ${install.kind === "git" ? `git checkout ${install.dir}` : "npm"})`);
+	console.log(latest ? `latest:  ${latest}${newer ? "  ← newer version available" : "  (up to date)"}` : `latest:  unknown (${checkError || "check failed"})`);
+
+	if (flags["--check"]) {
+		if (newer) console.log(`update:  ${NAME} update   (runs: ${command.display})`);
+		return;
+	}
+	if (!newer && !flags["--force"]) {
+		if (!latest) {
+			console.log(`Could not confirm a newer version. To update anyway: ${NAME} update --force`);
+			process.exitCode = 1;
+		}
+		return;
+	}
+	console.log(`Running: ${command.display}`);
+	const run = deps.run || ((file, args) => spawnSync(file, args, { stdio: "inherit" }).status);
+	const status = run(command.file, command.args);
+	if (status !== 0) {
+		console.error(`Update command failed (exit ${status ?? "?"}). Run it yourself: ${command.display}`);
+		process.exitCode = 1;
+	}
+}
+
+/** Run the CLI. `scriptPath` is the bin file (used to spawn the detached update checker). */
+export async function main(argv, { scriptPath } = {}) {
+	const [cmd, ...rest] = argv;
+	if (cmd === "--internal-update-check") {
+		await runUpdateCheck();
+		return;
+	}
+
+	const wantsJson = rest.includes("--json");
+	try {
+		if (!cmd || cmd === "-h" || cmd === "--help") {
+			printMainHelp();
+		} else if (cmd === "-v" || cmd === "--version") {
+			console.log(CLI_VERSION);
+		} else if (cmd === "help") {
+			(HELP_BY_TOPIC[String(rest[0] || "").toLowerCase()] || printMainHelp)();
+		} else if (cmd === "config" || cmd === "env") {
+			printConfigHelp();
+		} else if (cmd === "search" || cmd === "s") {
+			await cmdSearch(rest);
+		} else if (cmd === "fetch" || cmd === "f") {
+			await cmdFetch(rest);
+		} else if (cmd === "providers" || cmd === "status") {
+			cmdProviders(rest);
+		} else if (cmd === "update" || cmd === "upgrade") {
+			await cmdUpdate(rest);
+			return; // no extra "new version" hint after an explicit update
+		} else if (cmd === "mcp") {
+			// Deliberately not bundled: the CLI never loads MCP server code.
+			console.error(
+				`The MCP server is a separate package. Run it with:\n  npx -y @oh-my-search/mcp\n  (from a checkout: node packages/mcp/bin/oh-my-search-mcp.mjs; installed from GitHub: oh-my-search-mcp)`,
+			);
+			process.exitCode = 2;
+			return;
+		} else {
+			usageError(`Unknown subcommand: ${cmd}`);
+		}
+	} catch (err) {
+		if (err instanceof UsageError) {
+			console.error(`${err.message}\nRun "${NAME} --help" for usage.`);
+			process.exitCode = 2;
+		} else {
+			console.error(`Error: ${err?.message || err}`);
+			process.exitCode = 1;
+		}
+	}
+
+	// Update hint: local file read only (no network on this path); refresh happens in a detached child.
+	if (!isUpdateCheckDisabled()) {
+		if (!wantsJson && process.exitCode !== 2) {
+			const notice = updateNotice({ currentVersion: CLI_VERSION, installDir: CLI_DIR });
+			if (notice) console.error(notice);
+		}
+		if (scriptPath) maybeScheduleUpdateCheck(scriptPath);
+	}
+}

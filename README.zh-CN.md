@@ -1,125 +1,170 @@
-# free-web
+<div align="center">
 
-[English](./README.md)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
+  <img alt="oh-my-search" src="assets/logo-dark.svg" width="420">
+</picture>
 
-一个极简、**零依赖**的免费多源聚合联网搜索与网页正文提取 CLI（也支持 JS API 与 AI Agent Skill）。
+<p>
+  <strong>零依赖多源联网搜索与干净网页抓取工具，面向人类与 AI Agent。</strong><br>
+  <strong>CLI</strong>、<strong>Stdio MCP Server</strong>、<strong>Pi 扩展</strong>与 <strong>ESM 核心库</strong>清晰解耦 — 无需任何 API Key 开箱即用。
+</p>
 
-- **零依赖**：纯 Node.js ESM（`node >= 20`），不装 `node_modules`。
-- **开箱即用**：不需要注册账号、不需要填任何 API Key，装完就能搜。
-- **需要 Token 的渠道默认关闭**：`tavily`、`baidu` 等免费额度 API 默认不启用，只有当你配了对应环境变量或配置文件后才自动加入搜索池；付费的 `deepseek` 工具接口除非给 free-web 单独配 Key，否则绝不进默认池。
-- **并发聚合 + 软超时保护**：多源同时发起，优先排交叉命中的高置信结果；只要有 ≥2 个源先返回，就不会被慢源或抽风源拖死。
-- **给人和 AI Agent 都顺手**：默认输出紧凑 Markdown（防刷爆上下文），支持 `--json`，仓库自带 [`SKILL.md`](./SKILL.md)。
+<p>
+  <a href="https://github.com/mameikagou/oh-my-search/blob/main/package.json"><img src="https://img.shields.io/badge/version-v0.4.0-2563eb?style=flat-square" alt="version"></a>
+  <img src="https://img.shields.io/badge/node-%3E%3D20-059669?style=flat-square" alt="node >=20">
+  <img src="https://img.shields.io/badge/dependencies-0-10b981?style=flat-square" alt="zero dependencies">
+  <img src="https://img.shields.io/badge/providers-15-6366f1?style=flat-square" alt="15 providers">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT license"></a>
+</p>
 
-## 快速上手
+<p>
+  <a href="README.md">English</a>
+  &nbsp;·&nbsp;
+  <a href="#快速开始">快速开始</a>
+  &nbsp;·&nbsp;
+  <a href="#mcp-server">MCP Server</a>
+  &nbsp;·&nbsp;
+  <a href="#多包解耦结构">多包结构</a>
+  &nbsp;·&nbsp;
+  <a href="#数据源矩阵">数据源</a>
+  &nbsp;·&nbsp;
+  <a href="SKILL.md">SKILL.md</a>
+</p>
 
-免安装直接运行：
+</div>
 
-```bash
-npx github:mameikagou/free-web search "Node.js 24 LTS 新特性"
-```
+> **项目缘起** — 起因就是 Google Antigravity 的原生搜索做得实在太差：底层是用一个小模型搜出来的二次摘要，根本拿不到网页原始信息，**Gemini 4 Neon 配反重力自带搜索堪比「吕布骑狗」**。于是我随手找了几个免费的搜索与抓取项目聚合起来，结果居然能完爆搜索起家的 Google 自己家的反重力搜索功能。这就是 **`oh-my-search`** 的来源。
 
-全局安装：
+---
 
-```bash
-npm i -g github:mameikagou/free-web
+## 架构总览
 
-free-web search "Claude Code 使用技巧"
-free-web fetch "https://nodejs.org/en/about/previous-releases" --objective "Node 24 LTS 时间表"
-free-web providers
-```
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
+  <img alt="oh-my-search 架构图" src="assets/architecture-dark.svg" width="840">
+</picture>
+</div>
 
-或者直接 clone 后用 `node` 跑（不需要 `npm install`）：
+## 为什么用 `oh-my-search`？
 
-```bash
-git clone https://github.com/mameikagou/free-web.git
-node free-web/bin/free-web.mjs search "TypeScript 5.8 更新内容"
-```
+- **零第三方依赖，零安装心智** — 纯 Node.js（`>= 20`）ESM，`git clone` 下来不跑 `npm install` 就能直接执行。
+- **CLI 与 MCP 彻底解耦** — 拆分为 [`@oh-my-search/core`](packages/core)、[`@oh-my-search/cli`](packages/cli)、[`@oh-my-search/mcp`](packages/mcp) 三个独立 workspace 包。CLI 不引入任何 MCP 代码，MCP 不掺杂任何终端外壳。
+- **多源并发共识 + 垂直站直连** — 通用搜索并行并发 `Exa`、`Keenable`、`Parallel`、`DDG` 做共识融合、时效分桶与低信噪比搬运站降权；命中 `site:` 自动直连 `GitHub`、`Hacker News`、`arXiv`、`Wikipedia`、`V2EX` 原生 API。
+- **专为 AI Agent 打磨的网页抓取** — 原生结构化读取 GitHub Issue/PR/Release/源码文件（支持 `#L10-L40` 行段与 `ETag 304` 零配额命中）及 X/Twitter 推文（`FxTwitter`）；通用网页自动走 `local → keenable → parallel → jina` 级联提取干净 Markdown；10 分钟整页缓存支持诚实 `--offset` 分页，并内置**零依赖本地 BM25 `--objective` 精准片段抽取**（中英文均支持）。
+- **对终端与 Agent 参数天然宽容** — 查询里直接带 `--dangerously-skip-permissions`、报错码、`-site:csdn.net` 都不会把 CLI 参数解析搞炸。
 
-## 渠道一览
+---
 
-| 渠道 | 默认状态 | 是否需 Token | 能力 | 说明 |
-| --- | --- | --- | --- | --- |
-| **`keenable`** | **默认开启** | 免 Key | 搜索 + 抓正文 | 免费公开接口（~400–800ms，每 IP 1,000 次/小时）；配 `KEENABLE_API_KEY` 可免费升至 10 万次/月 |
-| **`parallel`** | **默认开启** | 免 Key | 搜索 + 抓正文 | 免费公开 MCP（`mcp.parallel.ai/mcp` 优先 + `search.parallel.ai/mcp` 自动回退）；匿名均触发 `429` 后静默冷却 10 分钟；配 `PARALLEL_API_KEY` 切换原生 REST API |
-| **`exa`** | **默认开启** | 免 Key | 搜索 | 免费公开 MCP；技术文档、GitHub 及微信/知乎/Linux.do/V2EX 收录表现突出 |
-| **`ddg`** | 兜底回退 | 免 Key | 搜索 | DuckDuckGo HTML，仅在主渠道全挂时自动兜底，或手动 `--provider ddg` |
-| **`v2ex`** | 按需 / 自动路由 | 免 Key | 搜索 | SOV2EX 站内引擎，支持正文 + 评论高亮（`site:v2ex.com` / `--domain v2ex.com` 自动直达，或 `--provider v2ex`） |
-| **`hn`** | 按需 / 自动路由 | 免 Key | 搜索 | Hacker News Algolia 公开索引，覆盖全部帖子与评论（`site:news.ycombinator.com` 自动直达，或 `--provider hn`） |
-| **`github`** | 按需 / 自动路由 | 免 Key | 搜索 + 抓正文 | 仓库 + Issue/PR 搜索（`site:github.com[/owner/repo]` 自动直达）；`fetch` Issue/PR/Release/源码链接时自动走 API 专路，返回状态、最新评论与 commits（匿名 60 次/小时，配 `GITHUB_TOKEN` 5000 次/小时） |
-| **`arxiv`** | 按需 / 自动路由 | 免 Key | 搜索 | arXiv 论文检索，返回作者、摘要与 PDF 链接（`site:arxiv.org` 自动直达，或 `--provider arxiv`） |
-| **`wikipedia`** | 按需 / 自动路由 | 免 Key | 搜索 | 中英文维基百科检索，自动识别语种（`site:wikipedia.org` 自动直达，或 `--provider wiki`） |
-| **`fxtwitter`** | 自动抓正文 | 免 Key | 抓正文 | 遇到 `x.com` / `twitter.com` 推文链接自动直读正文、引用推文与媒体，绕开登录墙 |
-| **`jina`** | 抓正文兜底 | 免 Key | 抓正文 | `r.jina.ai` 无头渲染转 Markdown，接在 `fetch` 兜底链末尾（配 `JINA_API_KEY` 解除 20 RPM 限制） |
-| **`tavily`** | **默认关闭** | `TAVILY_API_KEY` | 搜索 + 抓正文 | 配了 Key 自动加入默认池（免费额度 1,000 次/月，中文论坛补漏好用） |
-| **`baidu`** | **默认关闭** | `BAIDU_API_KEY` | 搜索 | 百度千帆 v2 AI 搜索，配了 Key 自动加入默认池（免费 1,500 次/月，贴吧/中文老论坛全） |
-| **`searxng`** | **默认关闭** | `SEARXNG_ENDPOINT` | 搜索 | 自托管 SearXNG JSON 接口，配了实例地址自动加入默认池（支持 Bearer / Basic 鉴权） |
-| **`deepseek`** | **默认关闭（付费）** | `FREE_WEB_DEEPSEEK_API_KEY` | 搜索 + 抓正文 | DeepSeek 工具接口，**¥5 / 千次，无免费额度**，与聊天余额共用。仅有通用 `DEEPSEEK_API_KEY` 时只在显式 `--provider deepseek` 时使用；配专用 Key（或配置 `deepseekApiKey`）才加入默认池与抓取兜底链 |
+## 快速开始
 
-随时查看本机当前哪些源开启、哪些关闭：
-
-```bash
-free-web providers
-```
-
-## 常用命令
-
-> 完整参数与可配置项（环境变量、配置文件）以 `free-web --help` → `free-web <子命令> --help` → `free-web help config`（全部环境变量/配置键）和 `free-web providers` 为准，本文只保留核心用法。
+### 安装
 
 ```bash
-# 搜索：免 Key 多源并发，多源共识优先
-free-web search "NVIDIA Q3 FY27 财报"
-free-web search "site:v2ex.com Claude Code"            # site: 自动路由垂直引擎
-free-web search vite hmr 报错 -site:csdn.net            # -site: 排除域名；命令行参数/报错码无需加引号
-free-web search "CVE advisory" --recency week --json
+# 直接从 GitHub 全局安装（同时注册 oh-my-search / oms / oh-my-search-mcp / oms-mcp 及旧别名 free-web）
+npm i -g github:mameikagou/oh-my-search
 
-# 抓正文：自动分流，不用手选 --provider
-free-web fetch "https://example.com/long-article"                  # 页脚给出总字数和下一段 --offset
-free-web fetch "https://example.com/long-article" --offset 12000   # 10 分钟内同 URL 翻页走本地缓存秒出
-free-web fetch "https://github.com/owner/repo/pull/123"            # 状态、最新评论/commits、维护者标注
-free-web fetch "https://github.com/owner/repo/blob/main/src/x.ts#L10-L40"
-free-web fetch "https://docs.example.com/api" --objective "限流与鉴权头"
+# 或者直接克隆，无需 npm install 即可运行
+git clone https://github.com/mameikagou/oh-my-search.git
+node oh-my-search/packages/cli/bin/oh-my-search.mjs search "Node.js 24 发布说明"
 ```
 
-原则：
-
-- **默认 `auto`**：搜索源池与抓取路由（X 推文、GitHub Issue/PR/Release/源码、JS 重页面）全自动；`--provider` 仅用于排障。
-- **翻页诚实**：页脚（及 `--json` 的 `totalChars` / `offset` / `nextOffset` / `hasMore` / `upstreamTruncated`）如实给出总长度与续读位置。
-- **新版本提示**：每天最多一次在后台（脱离进程、不阻塞命令）读取 GitHub 上最新 `package.json`，有新版时在 stderr 打一行升级命令；设 `FREE_WEB_NO_UPDATE_CHECK=1` 关闭。
-- **Key 全部可选**：免 Key 即可用；想提额或加源再配环境变量或 `~/.config/free-web/config.json`（权限 `0600`），变量名与申请链接见 `free-web providers`。
-- **不偷读 GitHub 凭据**：默认不读取 `gh auth token`；配 `GITHUB_TOKEN` 可升到 5000 次/小时，或设 `FREE_WEB_GITHUB_USE_GH_CLI=1` 复用本机 `gh` 登录。
-
-> 给 AI Agent：[`SKILL.md`](./SKILL.md) 里有引导用户申请免费 Key 的说明。
-
-## 代理支持
-
-如果你的终端设置了 `HTTP_PROXY` / `HTTPS_PROXY`，在 Node `>= 22.16`（含 Node 24）下 CLI 会自动开启原生 `NODE_USE_ENV_PROXY=1`，无需额外代理依赖。
-
-## 代码结构
-
-零第三方运行依赖：
-
-```text
-bin/free-web.mjs         CLI（分子命令参数解析、Markdown/JSON 输出、代理引导）
-integrations/pi/         Pi 扩展（web_search / fetch_content），软链到 Pi 扩展目录即可
-src/
-├── index.mjs            search()、fetchPage()、渠道解析、结果后处理
-├── cache.mjs            10 分钟两级页面缓存（内存 LRU + 0600 文件、原子写）
-├── content.mjs          分页窗口、GitHub 行号锚点、页脚
-├── cli-args.mjs         search 宽松 / fetch 严格的参数解析
-├── query.mjs            site: / -site: 指令与垂直路由
-├── config.mjs           环境变量 + ~/.config/free-web/config.json + 默认开关
-├── http.mjs / html.mjs  安全 fetch、HTML 转 Markdown、摘要清洗
-├── merge.mjs            软超时并发调度 + 共识优先去重合并
-├── update-check.mjs     非阻塞的每日新版本提示
-└── providers/           每个源一个小适配器（含 github-fetch.mjs 结构化 GitHub 抓取）
-```
-
-## 测试
+### 常用命令（`oms` / `oh-my-search`）
 
 ```bash
-npm test
+# 免 Key 多源并发搜索（按多源共识排序）
+oms search "Model Context Protocol stdio 规范"
+
+# site: 垂直快通道 + -site: 排除（查询里的横杠参数无需额外转义）
+oms search site:github.com/pingdotgg/t3code usage limits
+oms search --dangerously-skip-permissions claude code -site:csdn.net
+
+# 时效敏感检索（自动按时间窗分桶，防旧文压过新消息）
+oms search "Anthropic 最新发布" --recency week
+
+# 干净抓取 + 本地 BM25 按目标抽取 + 缓存分页翻阅
+oms fetch "https://github.com/pingdotgg/t3code/pull/43026"
+oms fetch "https://docs.python.org/3/library/asyncio.html" --objective "TaskGroup 异常处理"
+oms fetch "https://docs.python.org/3/library/asyncio.html" --offset 8000
+
+# 查看全部数据源状态、额度、环境变量，或检查/一键更新
+oms providers
+oms help config
+oms update --check
 ```
 
-## License
+> **参数与配置唯一真源**：随时跑 `oms --help` → `oms <子命令> --help` → `oms help config`，无需背参数。
 
-[MIT](./LICENSE)
+---
+
+## MCP Server
+
+`@oh-my-search/mcp` 是完全独立、零依赖的 Stdio MCP Server（标准 NDJSON JSON-RPC 2.0），暴露 `web_search` 与 `fetch_content` 两个工具，支持 `notifications/cancelled` 请求取消与 `--tools search,fetch` 过滤。
+
+在 **Claude Code**、**Cursor**、**Windsurf**、**Codex** 或任意 MCP 客户端里直接贴入：
+
+```json
+{
+  "mcpServers": {
+    "oh-my-search": {
+      "command": "oh-my-search-mcp"
+    }
+  }
+}
+```
+
+也可以直接指向本地克隆仓库（免全局安装）：
+
+```json
+{
+  "mcpServers": {
+    "oh-my-search": {
+      "command": "node",
+      "args": ["/path/to/oh-my-search/packages/mcp/bin/oh-my-search-mcp.mjs"]
+    }
+  }
+}
+```
+
+---
+
+## AI Agent 接入方式
+
+- **Agent Skill（`SKILL.md`）**：将仓库软链或复制到 `~/.agents/skills/oh-my-search`（或 `~/.claude/skills/oh-my-search`），详见 [`SKILL.md`](SKILL.md)。
+- **Pi Coding Agent 扩展**：将 [`integrations/pi/oh-my-search.ts`](integrations/pi/oh-my-search.ts) 软链到 `~/.pi/agent/extensions/oh-my-search.ts`，即可注册原生 `web_search` 与 `fetch_content` 工具。
+
+---
+
+## 多包解耦结构
+
+| 包名 | 目录 | 入口 / 命令 | 职责边界 |
+| --- | --- | --- | --- |
+| `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API（`searchWeb`、`fetchPage`、`runWebSearch`、`runFetchContent`） | 垂直路由、多源融合、本地 BM25、缓存、ETag、15 个数据源。零 CLI、零 MCP。 |
+| `@oh-my-search/cli` | [`packages/cli`](packages/cli) | `oh-my-search`、`oms` | 参数解析、两级 `--help`、终端输出、`update [--check]`。不引入任何 MCP 模块。 |
+| `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp`、`oms-mcp` | 独立零依赖 Stdio MCP Server（`web_search`、`fetch_content`）。不引入任何 CLI 模块。 |
+| Pi 扩展 | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | 基于 core 的 Pi 原生工具适配（保留 `free-web.ts` 兼容转发）。 |
+
+> **从 `free-web` 无痛升级**：完全向后兼容——旧命令 `free-web`、环境变量 `FREE_WEB_*`、配置文件 `~/.config/free-web/config.json` 全部自动生效（配置了新的 `OMS_*` 或 `~/.config/oh-my-search/config.json` 时优先走新值）。
+
+---
+
+## 数据源矩阵
+
+运行 `oms providers` 或 `oms help config` 查看实时启用状态、准确环境变量名、免费额度与注册链接。
+
+| 分类 | 数据源 | 说明 |
+| --- | --- | --- |
+| **免 Key 通用搜索池** | `keenable`、`exa`（匿名）、`parallel`（MCP）、`ddg` | 开箱即用，并发竞速 + 多源共识排序 |
+| **免 Key 垂直快通道** | `github`、`hn`（Algolia）、`arxiv`、`wikipedia`、`v2ex`、`fxtwitter` | 命中 `site:` 或对应 URL 自动直连；GitHub 支持 `ETag 304` 与可选 `GITHUB_TOKEN` / `OMS_GITHUB_USE_GH_CLI=1` |
+| **免 Key 网页抓取链** | `local`、`keenable`、`parallel`、`jina` | 干净 Markdown 提取 + GBK/GB18030 解码 + 反爬兜底 |
+| **可选免费额度 BYOK** | `exa`（API Key）、`tavily`、`parallel`（REST）、`baidu` | 默认关闭，配 Key 后显著提升召回率与稳定性 |
+| **自建 / 按需付费** | `searxng`、`deepseek` | `searxng` 配 `SEARXNG_URL`；`deepseek`（¥5/千次）默认关闭，仅按需显式启用 |
+
+---
+
+## 开源协议
+
+[MIT](LICENSE)

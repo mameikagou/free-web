@@ -1,17 +1,17 @@
 {
-  "name": "free-web",
-  "version": "0.3.0",
-  "description": "Minimal, zero-dependency multi-source web search & page fetch CLI for humans and AI agents. Works out of the box with free keyless sources; token-based providers stay off by default.",
+  "name": "oh-my-search",
+  "version": "0.4.0",
+  "description": "Zero-dependency multi-source web search & clean page fetch for humans and AI agents — CLI, MCP server and Pi extension over one core. Works out of the box with free keyless sources; token-based providers stay off by default.",
   "type": "module",
   "license": "MIT",
   "author": "mameikagou",
   "repository": {
     "type": "git",
-    "url": "https://github.com/mameikagou/free-web.git"
+    "url": "https://github.com/mameikagou/oh-my-search.git"
   },
-  "homepage": "https://github.com/mameikagou/free-web#readme",
+  "homepage": "https://github.com/mameikagou/oh-my-search#readme",
   "bugs": {
-    "url": "https://github.com/mameikagou/free-web/issues"
+    "url": "https://github.com/mameikagou/oh-my-search/issues"
   },
   "keywords": [
     "web-search",
@@ -25,21 +25,39 @@
     "baidu",
     "v2ex",
     "readability",
-    "mcp"
+    "mcp",
+    "oh-my-search",
+    "mcp-server"
   ],
   "engines": {
     "node": ">=20.0.0"
   },
+  "workspaces": [
+    "packages/*"
+  ],
   "bin": {
-    "free-web": "./bin/free-web.mjs"
+    "oh-my-search": "./packages/cli/bin/oh-my-search.mjs",
+    "oms": "./packages/cli/bin/oh-my-search.mjs",
+    "free-web": "./bin/free-web.mjs",
+    "oh-my-search-mcp": "./packages/mcp/bin/oh-my-search-mcp.mjs",
+    "oms-mcp": "./packages/mcp/bin/oh-my-search-mcp.mjs"
   },
   "exports": {
-    ".": "./src/index.mjs"
+    ".": "./packages/core/src/index.mjs",
+    "./package.json": "./package.json"
   },
   "files": [
     "bin",
-    "src",
+    "packages/core/package.json",
+    "packages/core/src",
+    "packages/cli/package.json",
+    "packages/cli/bin",
+    "packages/cli/src",
+    "packages/mcp/package.json",
+    "packages/mcp/bin",
+    "packages/mcp/src",
     "integrations",
+    "assets",
     "SKILL.md",
     "README.md",
     "README.zh-CN.md",

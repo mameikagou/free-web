@@ -1,0 +1,321 @@
+// Frontend-neutral agent tools: one definition (schema + prompt text) and one implementation of
+// `web_search` and `fetch_content`, shared by the Pi extension and the MCP server.
+// No protocol code here — frontends only adapt the { text, details } result to their transport.
+
+import { formatPageFooter } from "./content.mjs";
+import { fetchPage, search } from "./index.mjs";
+
+const MAX_QUERIES = 4;
+const MAX_URLS = 5;
+const MAX_SEARCH_OUTPUT_CHARS = 16000;
+const DEFAULT_FETCH_CHARS = 12000;
+const MULTI_URL_BUDGET = 24000;
+const INCLUDE_CONTENT_URLS = 3;
+const INCLUDE_CONTENT_CHARS = 4000;
+
+export const FETCH_PROVIDER_CHOICES = ["auto", "local", "keenable", "parallel", "jina", "tavily", "deepseek"];
+
+export const WEB_SEARCH_TOOL = {
+	name: "web_search",
+	title: "Web Search (oh-my-search)",
+	description:
+		"Multi-source concurrent web search (oh-my-search). Searches several keyless engines in parallel and ranks multi-source consensus first; inline site:example.com restricts and -site:example.com excludes domains (site:github.com, site:arxiv.org, site:news.ycombinator.com, site:v2ex.com, site:wikipedia.org auto-route to vertical sources). CLI flags, error codes and quoted phrases can be searched literally.",
+	promptSnippet:
+		"Use web_search for live web lookup, docs, news, and forums. Supports inline site: / -site: and queries[] with 2-3 varied angles.",
+	promptGuidelines: [
+		"Use web_search for routine live web searches (fast, multi-source, zero model quota). Omit provider to use the default pool.",
+		"Use inline site: to target a site (site:github.com/owner/repo, site:arxiv.org, site:v2ex.com …) and -site: (or domainFilter entries like '-csdn.net') to exclude noisy domains.",
+		"For time-sensitive questions (latest/today/still working?), set recencyFilter and check the dates shown next to each result.",
+		"Follow up with fetch_content when you need the full text of a result URL.",
+	],
+	inputSchema: {
+		type: "object",
+		properties: {
+			query: {
+				type: "string",
+				maxLength: 500,
+				description: "Single search query (supports inline site: and -site: directives).",
+			},
+			queries: {
+				type: "array",
+				items: { type: "string", maxLength: 500 },
+				maxItems: MAX_QUERIES,
+				description: "Up to 4 queries executed in parallel.",
+			},
+			numResults: {
+				type: "integer",
+				minimum: 1,
+				maximum: 20,
+				description: "Max merged results per query (default 8-10).",
+			},
+			provider: {
+				type: "string",
+				description: "Optional. Leave unset (auto). Advanced: free, dual, or a comma list of search sources.",
+			},
+			domainFilter: {
+				type: "array",
+				items: { type: "string", maxLength: 253 },
+				maxItems: 8,
+				description: "Restrict to domains (e.g. ['nodejs.org']); prefix with '-' to exclude (e.g. ['-csdn.net']).",
+			},
+			recencyFilter: {
+				type: "string",
+				enum: ["day", "week", "month", "year"],
+				description: "Optional recency window: day, week, month, or year.",
+			},
+			includeContent: {
+				type: "boolean",
+				description: "If true, also fetch clean content for up to 3 top unique URLs.",
+			},
+		},
+	},
+};
+
+export const FETCH_CONTENT_TOOL = {
+	name: "fetch_content",
+	title: "Fetch Content (oh-my-search)",
+	description:
+		"Fetch public HTTP(S) URL(s) and return clean Markdown. Routing is automatic: X/Twitter posts and GitHub issue/PR/release/file URLs get structured output (state, latest comments/commits), other pages fall back across several readers. Long pages are paginated: the footer reports total length and the next `offset`; re-reading the same URL within 10 minutes is served from a local cache.",
+	promptSnippet:
+		"Use fetch_content to read web pages, X posts, and GitHub issues/PRs/releases/files cleanly. Page long docs with `offset`; pass `objective` to extract only relevant passages.",
+	promptGuidelines: [
+		"Use fetch_content to read public HTTP(S) pages; leave provider unset — routing (X posts, GitHub issues/PRs/releases/files, JS-heavy pages) is automatic.",
+		"When the footer says more text remains, call fetch_content again with the same url and the given offset (served from cache, no refetch).",
+		"Pass `objective` on long docs to get only relevant passages; the output says when the objective could not be applied.",
+		"For a specific line range of a GitHub file, fetch the blob URL with an anchor like #L10-L40.",
+	],
+	inputSchema: {
+		type: "object",
+		properties: {
+			url: {
+				type: "string",
+				maxLength: 2048,
+				description: "Single HTTP(S) URL to fetch.",
+			},
+			urls: {
+				type: "array",
+				items: { type: "string", maxLength: 2048 },
+				maxItems: MAX_URLS,
+				description: "Up to 5 URLs fetched in parallel (offset not supported in multi-URL mode).",
+			},
+			offset: {
+				type: "integer",
+				minimum: 0,
+				description: "Character offset to continue reading a long page (use the value from the previous footer). Single url only.",
+			},
+			objective: {
+				type: "string",
+				maxLength: 400,
+				description: "Optional extraction goal; returns only the relevant passages (the output says when it could not be applied).",
+			},
+			maxChars: {
+				type: "integer",
+				minimum: 500,
+				maximum: 40000,
+				description: `Window size in characters (default ${DEFAULT_FETCH_CHARS}).`,
+			},
+			mode: {
+				type: "string",
+				enum: ["readable", "raw"],
+				description: "readable (default, clean Markdown) or raw (local raw text).",
+			},
+			provider: {
+				type: "string",
+				enum: FETCH_PROVIDER_CHOICES,
+				description: "Leave unset (auto). Override only to troubleshoot a failing page (deepseek is paid and needs a key).",
+			},
+		},
+	},
+};
+
+/** Errors meant for the calling model (bad arguments, every source failed). */
+export class ToolInputError extends Error {}
+
+function clampOutput(text, maxChars) {
+	const s = String(text || "");
+	if (s.length <= maxChars) return s;
+	return `${s.slice(0, maxChars)}\n\n[output clipped at ${maxChars} chars]`;
+}
+
+export function uniqueStrings(...inputs) {
+	const out = [];
+	const push = (v) => {
+		if (typeof v !== "string") return;
+		const clean = v.trim();
+		if (clean && !out.includes(clean)) out.push(clean);
+	};
+	for (const input of inputs) {
+		if (Array.isArray(input)) input.forEach(push);
+		else push(input);
+	}
+	return out;
+}
+
+export function formatDateTag(h) {
+	const parts = [];
+	if (h?.publishedAt) parts.push(h.publishedAt);
+	if (h?.updatedAt && h.updatedAt !== h.publishedAt) parts.push(`updated ${h.updatedAt}`);
+	return parts.length ? ` (${parts.join(", ")})` : "";
+}
+
+export function formatSearchResultForTool(res) {
+	const lines = [`## Search (${res.providers.join("+")}): ${res.query}`];
+	if (res.excludeDomains?.length) lines.push(`_Excluded: ${res.excludeDomains.join(", ")}_`);
+	if (res.errors?.length) lines.push(`_Partial fallback: ${res.errors.join(" | ")}_`);
+	lines.push("");
+	if (!res.hits.length) {
+		lines.push("(no results)");
+		return lines.join("\n");
+	}
+	res.hits.forEach((h, idx) => {
+		const title = String(h.title || h.url || "").replace(/\s+/g, " ").trim();
+		const tag = Array.isArray(h.sources) && h.sources.length ? `[${h.sources.join("+")}] ` : "";
+		const snip = String(h.snippet || "").replace(/\s+/g, " ").trim().slice(0, 600);
+		lines.push(`${idx + 1}. ${tag}**${title}**${formatDateTag(h)}`);
+		lines.push(`   URL: ${h.url}`);
+		if (snip) lines.push(`   ${snip}`);
+		lines.push("");
+	});
+	return lines.join("\n").trim();
+}
+
+/** Header + body + footer of one fetched page, as shown to an agent. */
+export function formatFetchedPageForTool(r) {
+	const head = [`# ${r.title}`, `URL: ${r.finalUrl}`, `Source: ${r.source}${r.cached ? " (cached)" : ""}`];
+	if (r.fallbacks?.length) head.push(`Fallbacks: ${r.fallbacks.join(" | ")}`);
+	if (r.lineRange) head.push(`Lines: ${r.lineRange.from}–${r.lineRange.to} of ${r.lineRange.totalLines}`);
+	if (r.objectiveNote) head.push(`Note: ${r.objectiveNote}`);
+	let body = String(r.content || "").replace(/\s+$/, "");
+	if (!body && r.totalChars > 0 && r.offset >= r.totalChars) {
+		body = `(offset ${r.offset} is past the end; the document has ${r.totalChars} chars)`;
+	}
+	const footer = formatPageFooter(r, { style: "tool" });
+	return `${head.join("\n")}\n\n${body}${footer ? `\n\n${footer}` : ""}`;
+}
+
+/**
+ * web_search implementation. params follow WEB_SEARCH_TOOL.inputSchema.
+ * @returns {Promise<{ text: string, details: object }>}
+ */
+export async function runWebSearch(params = {}, { signal, onProgress, deps = {} } = {}) {
+	const doSearch = deps.search || search;
+	const doFetch = deps.fetchPage || fetchPage;
+	const queries = uniqueStrings(params.query, params.queries).slice(0, MAX_QUERIES);
+	if (!queries.length) throw new ToolInputError("No query provided. Pass `query` or `queries`.");
+	const provider = typeof params.provider === "string" && params.provider.trim() ? params.provider.trim() : "auto";
+	const filters = uniqueStrings(params.domainFilter);
+	const domains = filters.filter((d) => !d.startsWith("-"));
+	const excludeDomains = filters.filter((d) => d.startsWith("-")).map((d) => d.replace(/^-+/, ""));
+	const recency = typeof params.recencyFilter === "string" ? params.recencyFilter.toLowerCase() : undefined;
+	const num = typeof params.numResults === "number" ? params.numResults : undefined;
+
+	onProgress?.(`Searching ${queries.length} quer${queries.length === 1 ? "y" : "ies"} via oh-my-search...`);
+	const settled = await Promise.allSettled(
+		queries.map((q) =>
+			doSearch(q, {
+				provider,
+				num,
+				domains: domains.length ? domains : undefined,
+				excludeDomains: excludeDomains.length ? excludeDomains : undefined,
+				recency,
+				signal,
+			}),
+		),
+	);
+	signal?.throwIfAborted();
+
+	const sections = [];
+	const successes = [];
+	const failures = [];
+	settled.forEach((s, idx) => {
+		if (s.status === "fulfilled") {
+			successes.push(s.value);
+			sections.push(formatSearchResultForTool(s.value));
+		} else {
+			const msg = s.reason instanceof Error ? s.reason.message : String(s.reason);
+			failures.push(`"${queries[idx]}": ${msg}`);
+			sections.push(`## Search failed: ${queries[idx]}\nError: ${msg}`);
+		}
+	});
+	if (!successes.length) throw new ToolInputError(`web_search failed: ${failures.join(" | ")}`);
+
+	if (params.includeContent === true) {
+		const topUrls = [...new Set(successes.flatMap((r) => (r.hits || []).map((h) => h.url)).filter(Boolean))].slice(
+			0,
+			INCLUDE_CONTENT_URLS,
+		);
+		const pages = await Promise.allSettled(topUrls.map((u) => doFetch(u, { maxChars: INCLUDE_CONTENT_CHARS, signal })));
+		for (const p of pages) {
+			if (p.status !== "fulfilled") continue;
+			const v = p.value;
+			const more = v.hasMore ? `\n\n[more: fetch_content url=${v.finalUrl} offset=${v.nextOffset}]` : "";
+			sections.push(`---\n### Fetched: ${v.title}\nURL: ${v.finalUrl} (via ${v.source})\n\n${v.content}${more}`);
+		}
+	}
+
+	return {
+		text: clampOutput(sections.join("\n\n"), MAX_SEARCH_OUTPUT_CHARS),
+		details: {
+			queries: successes.map((r) => ({ query: r.query, providers: r.providers, hitCount: r.hits.length, errors: r.errors })),
+		},
+	};
+}
+
+/**
+ * fetch_content implementation. params follow FETCH_CONTENT_TOOL.inputSchema.
+ * @returns {Promise<{ text: string, details: object }>}
+ */
+export async function runFetchContent(params = {}, { signal, onProgress, deps = {} } = {}) {
+	const doFetch = deps.fetchPage || fetchPage;
+	const urls = uniqueStrings(params.url, params.urls).slice(0, MAX_URLS);
+	if (!urls.length) throw new ToolInputError("No URL provided. Pass `url` or `urls`.");
+	const offset = Math.max(0, Math.floor(Number(params.offset) || 0));
+	if (offset > 0 && urls.length > 1) throw new ToolInputError("`offset` works with a single `url`; page one URL at a time.");
+	const maxChars = Math.max(500, Math.min(40000, Number(params.maxChars ?? DEFAULT_FETCH_CHARS) || DEFAULT_FETCH_CHARS));
+	const perPageCap = urls.length > 1 ? Math.max(500, Math.min(maxChars, Math.floor(MULTI_URL_BUDGET / urls.length))) : maxChars;
+	const raw = params.mode === "raw";
+	const provider = typeof params.provider === "string" && params.provider.trim() ? params.provider.trim() : "auto";
+	const objective = typeof params.objective === "string" && params.objective.trim() ? params.objective.trim() : undefined;
+
+	onProgress?.(`Fetching ${urls.length} URL(s) via oh-my-search...`);
+	const settled = await Promise.allSettled(
+		urls.map((u) => doFetch(u, { provider, maxChars: perPageCap, offset, objective, raw, signal })),
+	);
+	signal?.throwIfAborted();
+
+	const blocks = [];
+	const errors = [];
+	const pages = [];
+	settled.forEach((s, idx) => {
+		if (s.status === "fulfilled") {
+			const r = s.value;
+			pages.push({
+				url: urls[idx],
+				finalUrl: r.finalUrl,
+				source: r.source,
+				totalChars: r.totalChars,
+				offset: r.offset,
+				shownChars: r.shownChars,
+				nextOffset: r.nextOffset,
+				hasMore: r.hasMore,
+				cached: r.cached,
+				upstreamTruncated: r.upstreamTruncated,
+				...(r.objective ? { objectiveApplied: r.objectiveApplied, objectiveSource: r.objectiveSource } : {}),
+			});
+			blocks.push(formatFetchedPageForTool(r));
+		} else {
+			const msg = s.reason instanceof Error ? s.reason.message : String(s.reason);
+			errors.push(`${urls[idx]}: ${msg}`);
+			pages.push({ url: urls[idx], error: msg });
+			blocks.push(`# Fetch failed\nURL: ${urls[idx]}\nError: ${msg}`);
+		}
+	});
+	if (errors.length === urls.length) throw new ToolInputError(`fetch_content failed: ${errors.join(" | ")}`);
+
+	return { text: blocks.join("\n\n---\n\n"), details: { pages } };
+}
+
+export const AGENT_TOOLS = [
+	{ ...WEB_SEARCH_TOOL, run: runWebSearch },
+	{ ...FETCH_CONTENT_TOOL, run: runFetchContent },
+];
