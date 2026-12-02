@@ -26,7 +26,7 @@ Flags and settings live in the CLI, not here — don't guess them from memory: *
 
 - **Leave `--provider` unset (auto).** Search pools and fetch routes are automatic: X/Twitter posts (`fxtwitter`), GitHub issue/PR/release/file URLs (structured state, latest comments & commits, `#L10-L40` anchors, `ETag 304` reuse), JS-heavy pages. Override only to troubleshoot a failing page.
 - **Trust the pagination footer.** `[oh-my-search: chars a–b of N · next: --offset X]` is the real document length; "source text truncated upstream" means the rest is genuinely unavailable from that reader.
-- **Time-sensitive questions:** add `--recency day|week|month` (buckets in-window dates first) and check dates shown next to each hit (`published`, `updated …`).
+- **Time-sensitive questions:** add `--recency day|week|month` (buckets in-window dates first) and check dates shown next to each hit (`published`, `updated …`, or `crawled …` = when the engine last saw it). Prices, flash sales and stock change by the minute: a snippet is only a crawler snapshot — verify on the target page with `oms fetch <url> --no-cache` before concluding.
 - **GitHub API quota:** anonymous is 60 req/h (`ETag 304` hits cost 0 quota). `gh auth token` is **never read by default**; suggest `GITHUB_TOKEN`, or `OMS_GITHUB_USE_GH_CLI=1` to reuse an existing `gh` login, if the user hits GitHub quota messages.
 
 ## Optional free keys (proactive onboarding)

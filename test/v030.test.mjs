@@ -159,7 +159,7 @@ test("keenable crawl time is never reported as publishedAt", async () => {
 	try {
 		const { hits } = await searchKeenable("q", { config: BASE_CONFIG, num: 5 });
 		assert.equal(hits[0].publishedAt, "");
-		assert.equal(hits[0].crawledAt, "2026-11-30");
+		assert.equal(hits[0].crawledAt, "2026-11-30T00:00:00.000Z", "full UTC timestamp kept (v0.4.3)");
 		assert.equal(hits[1].publishedAt, "2026-11-29");
 	} finally {
 		mock.restore();

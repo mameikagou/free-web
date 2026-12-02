@@ -72,7 +72,7 @@ function printFetchHelp() {
   --max-chars <n>          Window size, 500–40000 (default 12000)
   --offset <n>             Continue reading at char n (the footer prints the next offset)
   --objective <goal>       Only the passages relevant to the goal (output says when not applied)
-  --no-cache               Re-fetch now (bypasses and refreshes the 10-minute local page cache)
+  --no-cache               Live page now: skip + refresh the 10-min local cache, ask readers to skip theirs
   --raw                    Local fetch without HTML→Markdown cleanup
   --json                   Machine-readable output (content + totalChars/offset/nextOffset/hasMore)
   --provider <mode>        Troubleshooting only: auto (default) | local | keenable | parallel | anysearch | jina | tavily | deepseek
@@ -255,6 +255,8 @@ async function cmdFetch(argv) {
 		console.error(`[info] fetch fallback -> ${res.source} (${res.fallbacks.join(" | ")})`);
 	}
 	const header = [`# ${res.title}`, `URL: ${res.finalUrl}`, `Source: ${res.source}${res.cached ? " (cached)" : ""}`];
+	if (res.publishedAt) header.push(`Published: ${res.publishedAt}`);
+	for (const w of res.warnings || []) header.push(`Warning: ${w}`);
 	if (res.lineRange) header.push(`Lines: ${res.lineRange.from}–${res.lineRange.to} of ${res.lineRange.totalLines}`);
 	if (res.objectiveNote) header.push(`Note: ${res.objectiveNote}`);
 	let body = String(res.content || "").replace(/\s+$/, "");

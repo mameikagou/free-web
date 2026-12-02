@@ -1,4 +1,4 @@
-import { buildDomainQuery, fetchText, normalizeDateTag, recencyToIsoDate } from "../http.mjs";
+import { buildDomainQuery, fetchText, normalizeDateTag, normalizeTimestamp, recencyToIsoDate } from "../http.mjs";
 
 const KEENABLE_ORIGIN = "https://api.keenable.ai";
 
@@ -49,7 +49,7 @@ export async function searchKeenable(query, opts) {
 			snippet: String(r.snippet || r.description || "").trim(),
 			// acquired_at is the crawl time, not the publication time — never present it as publishedAt.
 			publishedAt: normalizeDateTag(r.published_at),
-			crawledAt: normalizeDateTag(r.acquired_at) || undefined,
+			crawledAt: normalizeTimestamp(r.acquired_at) || undefined,
 			sources: ["keenable"],
 		}))
 		.filter((h) => h.url);

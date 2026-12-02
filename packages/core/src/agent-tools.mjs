@@ -85,6 +85,7 @@ export const FETCH_CONTENT_TOOL = {
 		"When the footer says more text remains, call fetch_content again with the same url and the given offset (served from cache, no refetch).",
 		"Pass `objective` on long docs to get only relevant passages; the output says when the objective could not be applied.",
 		"For a specific line range of a GitHub file, fetch the blob URL with an anchor like #L10-L40.",
+		"Search snippets are crawl snapshots: for prices, stock, flash sales or other minute-level facts, fetch the page with noCache: true before concluding, and heed any Warning: lines in the header.",
 	],
 	inputSchema: {
 		type: "object",
@@ -115,6 +116,11 @@ export const FETCH_CONTENT_TOOL = {
 				minimum: 500,
 				maximum: 40000,
 				description: `Window size in characters (default ${DEFAULT_FETCH_CHARS}).`,
+			},
+			noCache: {
+				type: "boolean",
+				description:
+					"Fetch the live page now (skip local and, where supported, upstream caches). Use for prices, stock, flash sales and other minute-level data.",
 			},
 			mode: {
 				type: "string",
@@ -153,10 +159,40 @@ export function uniqueStrings(...inputs) {
 	return out;
 }
 
-export function formatDateTag(h) {
+const CRAWL_RELATIVE_WINDOW_MS = 48 * 3600 * 1000;
+
+/**
+ * When a search engine last saw the page, for hits with no publish/update date: `crawled 8m ago` / `crawled 14h
+ * ago` for precise timestamps within 48h, else `crawled 2026-11-03`. Display only — never used for ranking.
+ */
+export function formatCrawledTag(crawledAt, now = Date.now()) {
+	const s = String(crawledAt || "").trim();
+	if (!s) return "";
+	const ms = Date.parse(s);
+	if (!Number.isFinite(ms)) return "";
+	const hasTime = /T\d{2}:\d{2}/.test(s);
+	const age = now - ms;
+	if (hasTime && age < CRAWL_RELATIVE_WINDOW_MS && age > -5 * 60 * 1000) {
+		const minutes = Math.max(0, Math.floor(age / 60000));
+		if (minutes < 1) return "crawled just now";
+		if (minutes < 60) return `crawled ${minutes}m ago`;
+		return `crawled ${Math.floor(minutes / 60)}h ago`;
+	}
+	return `crawled ${new Date(ms).toISOString().slice(0, 10)}`;
+}
+
+/**
+ * ` (published, updated X)` after a hit title. Without either date, falls back to the crawl snapshot time so a
+ * snippet (a price, a status) is never shown without any hint of how old it is.
+ */
+export function formatDateTag(h, now = Date.now()) {
 	const parts = [];
 	if (h?.publishedAt) parts.push(h.publishedAt);
 	if (h?.updatedAt && h.updatedAt !== h.publishedAt) parts.push(`updated ${h.updatedAt}`);
+	if (!parts.length && h?.crawledAt) {
+		const crawled = formatCrawledTag(h.crawledAt, now);
+		if (crawled) parts.push(crawled);
+	}
 	return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
@@ -184,6 +220,8 @@ export function formatSearchResultForTool(res) {
 /** Header + body + footer of one fetched page, as shown to an agent. */
 export function formatFetchedPageForTool(r) {
 	const head = [`# ${r.title}`, `URL: ${r.finalUrl}`, `Source: ${r.source}${r.cached ? " (cached)" : ""}`];
+	if (r.publishedAt) head.push(`Published: ${r.publishedAt}`);
+	for (const w of r.warnings || []) head.push(`Warning: ${w}`);
 	if (r.fallbacks?.length) head.push(`Fallbacks: ${r.fallbacks.join(" | ")}`);
 	if (r.lineRange) head.push(`Lines: ${r.lineRange.from}–${r.lineRange.to} of ${r.lineRange.totalLines}`);
 	if (r.objectiveNote) head.push(`Note: ${r.objectiveNote}`);
@@ -278,10 +316,11 @@ export async function runFetchContent(params = {}, { signal, onProgress, deps = 
 	const raw = params.mode === "raw";
 	const provider = typeof params.provider === "string" && params.provider.trim() ? params.provider.trim() : "auto";
 	const objective = typeof params.objective === "string" && params.objective.trim() ? params.objective.trim() : undefined;
+	const noCache = params.noCache === true;
 
 	onProgress?.(`Fetching ${urls.length} URL(s) via oh-my-search...`);
 	const settled = await Promise.allSettled(
-		urls.map((u) => doFetch(u, { provider, maxChars: perPageCap, offset, objective, raw, signal })),
+		urls.map((u) => doFetch(u, { provider, maxChars: perPageCap, offset, objective, raw, noCache, signal })),
 	);
 	signal?.throwIfAborted();
 
@@ -302,6 +341,7 @@ export async function runFetchContent(params = {}, { signal, onProgress, deps = 
 				hasMore: r.hasMore,
 				cached: r.cached,
 				upstreamTruncated: r.upstreamTruncated,
+				...(r.warnings?.length ? { warnings: r.warnings } : {}),
 				...(r.objective ? { objectiveApplied: r.objectiveApplied, objectiveSource: r.objectiveSource } : {}),
 			});
 			blocks.push(formatFetchedPageForTool(r));

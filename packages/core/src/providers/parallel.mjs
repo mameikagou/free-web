@@ -235,11 +235,17 @@ async function searchParallelRest(query, opts) {
 	return JSON.parse(body);
 }
 
+/** Parallel Extract API floor for fetch_policy.max_age_seconds. */
+export const PARALLEL_MIN_MAX_AGE_SECONDS = 600;
+
 async function fetchParallelRest(url, opts) {
-	const { config, objective, signal } = opts;
+	const { config, objective, signal, noCache } = opts;
 	const payload = objective
 		? { urls: [url], objective, excerpts: true, full_content: false }
 		: { urls: [url], excerpts: false, full_content: true };
+	// Freshest the Extract API allows: max_age_seconds has a floor of 600 (0 is rejected with 422), and without
+	// disable_cache_fallback a failed live fetch would quietly fall back to an older indexed copy.
+	if (noCache) payload.fetch_policy = { max_age_seconds: PARALLEL_MIN_MAX_AGE_SECONDS, disable_cache_fallback: true };
 
 	const { response, body } = await fetchText(PARALLEL_REST_EXTRACT_URL, {
 		method: "POST",

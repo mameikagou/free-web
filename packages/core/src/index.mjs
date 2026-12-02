@@ -9,6 +9,7 @@ import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
 import { cleanSnippet, htmlToMarkdown, isBlockedOrThinContent } from "./html.mjs";
 import { assertHttpUrl, fetchText, USER_AGENT } from "./http.mjs";
 import { applyRecencyCutoff, mergeMultiHits, rankHits, runProvidersWithSoftQuorum } from "./merge.mjs";
+import { acceptLanguageFor, detectLocaleRedirect } from "./locale.mjs";
 import { extractByObjective } from "./objective.mjs";
 import { fetchAnysearch, isAnysearchCoolingDown, searchAnysearch } from "./providers/anysearch.mjs";
 import { searchArxiv } from "./providers/arxiv.mjs";
@@ -266,7 +267,7 @@ async function fetchLocalPage(url, { raw = false, timeoutMs = 10000, signal } = 
 		method: "GET",
 		headers: {
 			accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8",
-			"accept-language": "en-US,en;q=0.9,zh-CN;q=0.8",
+			"accept-language": acceptLanguageFor(href),
 			"user-agent": USER_AGENT,
 		},
 		redirect: "follow",
@@ -322,12 +323,24 @@ const OBJECTIVE_STEPS = new Set(["keenable", "parallel"]);
 /** Lifetime of a degraded fallback (specialized route failed) — memory only. */
 const DEGRADED_TTL_MS = 60_000;
 
-function resolveFetchChain(mode, href, { objective, config, githubRoute }) {
+/**
+ * Readers that really fetch the page now when asked (--no-cache): our own HTTP fetch, live APIs, Jina with
+ * `x-no-cache`, and Parallel's keyed Extract API with a fetch_policy. Others (keenable, anonymous Parallel MCP,
+ * AnySearch, Tavily, DeepSeek) may answer from their own index snapshot no matter what we send.
+ */
+function honorsNoCache(source, config) {
+	if (source === "parallel") return Boolean(config.keys?.parallel);
+	return ["local", "jina", "fxtwitter", "github"].includes(source);
+}
+
+function resolveFetchChain(mode, href, { objective, config, githubRoute, noCache }) {
 	if (mode !== "auto") return [mode];
+	const isXStatus = Boolean(parseXStatusUrl(href));
+	const isXDomain = isXDomainUrl(href);
 	let chain;
-	if (parseXStatusUrl(href)) {
+	if (isXStatus) {
 		chain = ["fxtwitter", "keenable", "parallel", "anysearch", "jina"];
-	} else if (isXDomainUrl(href)) {
+	} else if (isXDomain) {
 		// X/Twitter non-status pages (profiles, search, etc.) always fail or login-gate on local fetch.
 		chain = ["keenable", "parallel", "anysearch", "jina"];
 	} else if (githubRoute) {
@@ -336,6 +349,15 @@ function resolveFetchChain(mode, href, { objective, config, githubRoute }) {
 		chain = objective
 			? ["keenable", "parallel", "local", "anysearch", "jina"]
 			: ["local", "keenable", "parallel", "anysearch", "jina"];
+	}
+	if (noCache && !isXStatus && !isXDomain) {
+		// --no-cache: the caller wants the page as it is now. Remote readers answer from their own index unless we
+		// can tell them not to; Jina can (`x-no-cache`) and also renders JS (CSR shells that defeat `local`), so it
+		// goes right after the cheap direct fetch. Remote objective readers would only summarize a snapshot — the
+		// live full text gets the local BM25 extractor instead, so the order is the same with or without objective.
+		const head = chain.filter((step) => step === "github" || step === "local");
+		if (!head.includes("local")) head.push("local");
+		chain = [...head, "jina", ...chain.filter((step) => !head.includes(step) && step !== "jina")];
 	}
 	if (config.keys?.tavily) chain.push("tavily");
 	// Paid: last resort, and only when the user gave oh-my-search its own DeepSeek key.
@@ -409,7 +431,7 @@ export function runHedged(first, second, delayMs, outerSignal) {
 	});
 }
 
-async function runFetchStep(step, href, { config, raw, mode, objective, fetchCap, signal }) {
+async function runFetchStep(step, href, { config, raw, mode, objective, fetchCap, signal, noCache }) {
 	if (step === "local") {
 		return fetchLocalPage(href, { raw, timeoutMs: mode === "auto" ? 8000 : 15000, signal });
 	}
@@ -420,11 +442,11 @@ async function runFetchStep(step, href, { config, raw, mode, objective, fetchCap
 		return objective ? { ...res, extraction: "excerpt" } : res;
 	}
 	if (step === "parallel") {
-		const res = await fetchParallel(href, { config, objective, signal });
+		const res = await fetchParallel(href, { config, objective, signal, noCache });
 		return objective && res.extraction !== "full" ? { ...res, extraction: "excerpt" } : res;
 	}
 	if (step === "anysearch") return fetchAnysearch(href, { config, signal });
-	if (step === "jina") return fetchJina(href, { config, signal });
+	if (step === "jina") return fetchJina(href, { config, signal, noCache });
 	if (step === "tavily") return fetchTavily(href, { config, signal });
 	if (step === "deepseek") return fetchDeepseek(href, { config, signal });
 	throw new Error(`unknown step ${step}`);
@@ -474,9 +496,14 @@ export async function fetchPage(url, options = {}) {
 	const offset = Math.max(0, Math.floor(Number(options.offset) || 0));
 	const objective = options.objective ? String(options.objective).trim() || undefined : undefined;
 	const raw = Boolean(options.raw);
-	// noCache = bypass *reads* only: a fresh successful fetch still refreshes the cache (so a bad entry self-heals).
-	// OMS_NO_CACHE=1 (or legacy FREE_WEB_NO_CACHE=1) disables reads and writes entirely (enforced inside the store).
-	const bypassRead = Boolean(options.noCache) || isCacheDisabledByEnv();
+	// noCache (--no-cache) = "I need the page as it is now":
+	//   - local cache: bypass *reads* only; a fresh successful fetch still refreshes it (so a bad entry self-heals);
+	//   - upstream: forwarded to readers that support it (Jina x-no-cache, Parallel API fetch_policy) and those
+	//     readers move to the front of the auto chain; an answer from a reader that can't honor it is flagged.
+	// OMS_NO_CACHE=1 (or legacy FREE_WEB_NO_CACHE=1) only disables the local cache (reads and writes, enforced
+	// inside the store); it does not change upstream behavior or the reader order.
+	const upstreamNoCache = Boolean(options.noCache);
+	const bypassRead = upstreamNoCache || isCacheDisabledByEnv();
 	const signal = options.signal;
 	const rawMode = raw ? "local" : String(options.provider || "auto").trim().toLowerCase();
 
@@ -489,7 +516,12 @@ export async function fetchPage(url, options = {}) {
 
 	const href = assertHttpUrl(url);
 	const githubRoute = parseGithubUrl(href);
-	const chain = resolveFetchChain(mode, href, { objective: offset === 0 ? objective : undefined, config, githubRoute });
+	const chain = resolveFetchChain(mode, href, {
+		objective: offset === 0 ? objective : undefined,
+		config,
+		githubRoute,
+		noCache: upstreamNoCache,
+	});
 	const store = options.store || getPageStore();
 	const cacheKey = `${canonicalCacheUrl(href)}|${mode}|${raw ? "raw" : "md"}`;
 
@@ -564,6 +596,7 @@ export async function fetchPage(url, options = {}) {
 			objective: OBJECTIVE_STEPS.has(step) && localObjective ? objective : undefined,
 			fetchCap: fetchCapFor(offset + maxChars + 1000),
 			signal: stepSignal,
+			noCache: upstreamNoCache,
 		});
 		let start = 0;
 		// X posts: fxtwitter is richest but occasionally hangs. Hedge: if it has not answered after HEDGE_DELAY_MS,
@@ -604,10 +637,24 @@ export async function fetchPage(url, options = {}) {
 	};
 	// Callers with their own abort signal don't share in-flight work (one caller's cancel must not fail another).
 	const { doc, cached, cacheAgeMs, errors } = signal ? await run() : await store.coalesce(flightKey, run);
-	return buildView(doc, { offset, maxChars, cached, cacheAgeMs, objective, href, fallbacks: errors });
+	const warnings = [];
+	if (upstreamNoCache && !cached && !honorsNoCache(doc.source, config)) {
+		warnings.push(
+			`no-cache could not be forwarded to ${doc.source}; it may have served its own cached snapshot (re-check time-critical values such as prices or stock)`,
+		);
+	}
+	return buildView(doc, { offset, maxChars, cached, cacheAgeMs, objective, href, fallbacks: errors, warnings });
 }
 
-function buildView(doc, { offset, maxChars, cached, cacheAgeMs, objective, href, fallbacks }) {
+/** Warning when a remote reader was geo-routed to a language/region copy (`/` → `/en/`). */
+function localeRedirectWarning(doc, href) {
+	if (!doc.finalUrl || ["local", "github", "fxtwitter"].includes(doc.source)) return "";
+	const hop = detectLocaleRedirect(href, doc.finalUrl);
+	if (!hop) return "";
+	return `redirected to locale path (${hop.from} -> ${hop.to}) by remote reader ${doc.source} (geo-routed; try a subpage URL or provider=local)`;
+}
+
+function buildView(doc, { offset, maxChars, cached, cacheAgeMs, objective, href, fallbacks, warnings: extraWarnings = [] }) {
 	let text = doc.content;
 	let lineRange;
 	if (doc.githubKind === "blob") {
@@ -674,6 +721,8 @@ function buildView(doc, { offset, maxChars, cached, cacheAgeMs, objective, href,
 		}
 	}
 	if (lineRange) out.lineRange = lineRange;
+	const warnings = [localeRedirectWarning(doc, href), ...extraWarnings].filter(Boolean);
+	if (warnings.length) out.warnings = warnings;
 	for (const k of ["publishedAt", "githubKind", "meta", "private", "apiCalls", "etagHits", "apiRemaining", "authSource"]) {
 		if (doc[k] !== undefined) out[k] = doc[k];
 	}

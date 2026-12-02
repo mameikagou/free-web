@@ -168,6 +168,26 @@ export function normalizeDateTag(raw) {
 	return m ? m[1] : "";
 }
 
+/**
+ * Like normalizeDateTag, but keeps the time when the input has one: a full UTC ISO string
+ * (`2026-12-02T17:49:52.000Z`) for timestamps, `YYYY-MM-DD` for date-only input, "" when unparseable.
+ * Use it where the time of day matters (a crawl 8 minutes ago vs. "yesterday" in UTC).
+ */
+export function normalizeTimestamp(raw) {
+	if (!raw) return "";
+	if (typeof raw === "number" && Number.isFinite(raw)) {
+		const ms = raw > 1e12 ? raw : raw * 1000;
+		return new Date(ms).toISOString();
+	}
+	const s = String(raw).trim();
+	if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+	if (/\d{1,2}:\d{2}/.test(s)) {
+		const ms = Date.parse(s);
+		if (Number.isFinite(ms)) return new Date(ms).toISOString();
+	}
+	return normalizeDateTag(s);
+}
+
 export function clampText(text, maxChars) {
 	const clean = String(text ?? "").trim();
 	if (clean.length <= maxChars) return clean;

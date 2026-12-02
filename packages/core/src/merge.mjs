@@ -1,4 +1,5 @@
 import { normalizeUrlForDedup, recencyToIsoDate } from "./http.mjs";
+import { LOCALE_SEGMENTS } from "./locale.mjs";
 import { urlMatchesPathFilter } from "./query.mjs";
 
 /**
@@ -252,10 +253,6 @@ export function normalizeTitleFingerprint(title) {
 	return norm.length >= 10 ? norm.slice(0, 64) : "";
 }
 
-const LOCALE_SEGMENTS = new Set([
-	"en", "en-us", "en-gb", "zh", "zh-cn", "zh-tw", "zh-hk", "zh-hans", "zh-hant", "ja", "ja-jp", "ko", "ko-kr",
-	"fr", "de", "es", "pt", "pt-br", "ru", "vi", "th", "id", "tr", "ar", "it", "nl", "pl",
-]);
 
 /** Leading locale segment of a URL path (`/en-US/news/1` → "en-us"), or "" when there is none. */
 export function urlLocale(rawUrl) {
