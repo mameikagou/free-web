@@ -1,6 +1,6 @@
-import fs from "node:fs";
 import path from "node:path";
-import { getCacheDir, readJsonSafe } from "../config.mjs";
+import { getCacheDir } from "../config.mjs";
+import { readJsonFile, updateJsonFile } from "../state-file.mjs";
 import {
 	buildDomainQuery,
 	fetchText,
@@ -26,18 +26,12 @@ function statePath() {
 }
 
 function loadState() {
-	return readJsonSafe(statePath()) || {};
+	return readJsonFile(statePath());
 }
 
+/** Atomic read-merge-write (0700 dir / 0600 file); persistence is best-effort only. */
 function saveState(patch) {
-	try {
-		const p = statePath();
-		fs.mkdirSync(path.dirname(p), { recursive: true });
-		const next = { ...loadState(), ...patch };
-		fs.writeFileSync(p, JSON.stringify(next), { mode: 0o600 });
-	} catch {
-		// Cache persistence is best-effort only
-	}
+	updateJsonFile(statePath(), (current) => ({ ...current, ...patch }));
 }
 
 export function isParallelCoolingDown(config) {
@@ -195,6 +189,8 @@ async function callParallelMcp(config, toolName, args, signal) {
 		try {
 			return await callMcpEndpoint(endpointUrl, config, toolName, args, signal);
 		} catch (err) {
+			// Cancelled by the caller (or our own budget): don't try the second endpoint or record a cooldown.
+			if (signal?.aborted) throw err;
 			if (!err?.isRateLimit) allRateLimited = false;
 			errors.push(`${new URL(endpointUrl).host}: ${err?.message || err}`);
 		}

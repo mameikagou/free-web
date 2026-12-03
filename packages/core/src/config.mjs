@@ -62,18 +62,78 @@ export function readJsonSafe(filePath) {
 	}
 }
 
+const warnedConfigProblems = new Set();
+
+/** One stderr line per distinct problem per process (MCP/Pi hosts call loadConfig on every request). */
+function warnConfigOnce(message) {
+	if (warnedConfigProblems.has(message)) return;
+	warnedConfigProblems.add(message);
+	try {
+		process.stderr.write(`[oh-my-search] ${message}\n`);
+	} catch {}
+}
+
+/** Test hook. */
+export function _resetConfigWarnings() {
+	warnedConfigProblems.clear();
+}
+
+/**
+ * Read the config file. Missing file → {} silently. Unparseable JSON or a non-object → {} plus one warning, so a
+ * typo doesn't silently drop every key. Never throws.
+ */
+export function readConfigFile(filePath = getConfigPath()) {
+	let text;
+	try {
+		text = fs.readFileSync(filePath, "utf8");
+	} catch (err) {
+		if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") warnConfigOnce(`cannot read config ${filePath}: ${err?.message || err}; using defaults`);
+		return {};
+	}
+	if (!text.trim()) return {};
+	let parsed;
+	try {
+		parsed = JSON.parse(text);
+	} catch (err) {
+		warnConfigOnce(`ignoring config ${filePath}: invalid JSON (${err?.message || err})`);
+		return {};
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+		warnConfigOnce(`ignoring config ${filePath}: expected a JSON object`);
+		return {};
+	}
+	return parsed;
+}
+
 export function loadConfig() {
-	const raw = readJsonSafe(getConfigPath());
-	const fileCfg = raw && typeof raw === "object" ? raw : {};
+	const configPath = getConfigPath();
+	const fileCfg = readConfigFile(configPath);
+	// Wrong-typed values (e.g. "keenableApiKey": 123 or an object) are ignored with one warning each.
+	const cfgString = (cfgKey) => {
+		const v = fileCfg[cfgKey];
+		if (v === undefined || v === null || v === "") return "";
+		if (typeof v === "string") return v;
+		warnConfigOnce(`ignoring ${cfgKey} in ${configPath}: expected a string`);
+		return "";
+	};
 
 	const pick = (envName, cfgKey) =>
-		String(process.env[envName] || fileCfg[cfgKey] || "").trim();
+		String(process.env[envName] || cfgString(cfgKey) || "").trim();
 	// DeepSeek is paid: only an oh-my-search-specific key authorizes default use; a generic DEEPSEEK_API_KEY
 	// (often present for LLM work) is honored on demand only (explicit --provider deepseek).
-	const deepseekExplicit = readEnv("DEEPSEEK_API_KEY") || String(fileCfg.deepseekApiKey || "").trim();
+	const deepseekExplicit = readEnv("DEEPSEEK_API_KEY") || cfgString("deepseekApiKey").trim();
 	const deepseekGeneric = String(process.env.DEEPSEEK_API_KEY || "").trim();
 	const truthy = isTruthy;
-	const rank = fileCfg.rank && typeof fileCfg.rank === "object" ? fileCfg.rank : {};
+	if (fileCfg.rank !== undefined && (!fileCfg.rank || typeof fileCfg.rank !== "object" || Array.isArray(fileCfg.rank))) {
+		warnConfigOnce(`ignoring rank in ${configPath}: expected an object`);
+	}
+	const rank = fileCfg.rank && typeof fileCfg.rank === "object" && !Array.isArray(fileCfg.rank) ? fileCfg.rank : {};
+	if (rank.demoteHosts !== undefined && !Array.isArray(rank.demoteHosts)) {
+		warnConfigOnce(`ignoring rank.demoteHosts in ${configPath}: expected an array`);
+	}
+	if (rank.preferHosts !== undefined && !Array.isArray(rank.preferHosts)) {
+		warnConfigOnce(`ignoring rank.preferHosts in ${configPath}: expected an array`);
+	}
 
 	return {
 		keys: {
@@ -83,7 +143,7 @@ export function loadConfig() {
 			anysearch: pick("ANYSEARCH_API_KEY", "anysearchApiKey"),
 			tavily: pick("TAVILY_API_KEY", "tavilyApiKey"),
 			baidu: pick("BAIDU_API_KEY", "baiduApiKey"),
-			github: String(process.env.GITHUB_TOKEN || process.env.GH_TOKEN || fileCfg.githubToken || "").trim(),
+			github: String(process.env.GITHUB_TOKEN || process.env.GH_TOKEN || cfgString("githubToken") || "").trim(),
 			jina: pick("JINA_API_KEY", "jinaApiKey"),
 			deepseek: deepseekExplicit || deepseekGeneric,
 		},
@@ -101,7 +161,7 @@ export function loadConfig() {
 			basicUsername: pick("SEARXNG_BASIC_USERNAME", "searxngBasicUsername"),
 			basicPassword: pick("SEARXNG_BASIC_PASSWORD", "searxngBasicPassword"),
 		},
-		clientName: String(readEnv("CLIENT_NAME") || fileCfg.clientName || APP_NAME).trim(),
+		clientName: String(readEnv("CLIENT_NAME") || cfgString("clientName") || APP_NAME).trim(),
 		// Search ranking overrides (config file only): extra hosts to demote / prefer.
 		rank: {
 			demoteHosts: normalizeHostList(rank.demoteHosts),

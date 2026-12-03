@@ -80,7 +80,7 @@ const STALE_TIER = 10;
  * @param {Array} hits
  * @param {{ recency?: string, demoteHosts?: string[], preferHosts?: string[], domains?: string[], useDefaultDemotions?: boolean, pathFilters?: Array<{host: string, pathPrefix: string}>, now?: number }} opts
  */
-export function rankHits(hits, opts = {}) {
+function computeRankedEntries(hits, opts = {}) {
 	const cutoff = rankCutoffIso(opts.recency, opts.now);
 	const prefer = opts.preferHosts || [];
 	const pathFilters = opts.pathFilters || [];
@@ -97,21 +97,31 @@ export function rankHits(hits, opts = {}) {
 		else if (isShellText(h.snippet)) p += 1;
 		return p;
 	};
-	const anyPenalty = hits.some((h) => qualityPenalty(h) > 0);
-	if (!cutoff && !demote.length && !prefer.length && !pathFilters.length && !anyPenalty) return hits;
 	const tiered = hits.map((h, i) => {
 		const host = hostOf(h.url);
 		const bucket = recencyBucket(h, cutoff);
+		const demoted = hostMatches(host, demote);
+		const qPenalty = qualityPenalty(h);
+		const penalized = demoted || qPenalty > 0;
+		const band = bucket === 2 ? 2 : penalized ? 1 : 0;
 		const tier =
 			(bucket === 2 ? STALE_TIER : bucket) +
-			(hostMatches(host, demote) ? 1 : 0) +
-			qualityPenalty(h) -
+			(demoted ? 1 : 0) +
+			qPenalty -
 			(hostMatches(host, prefer) ? 1 : 0) -
 			(pathFilters.some((f) => urlMatchesPathFilter(h.url, f)) ? 1 : 0);
-		return { h, i, tier };
+		return { h, i, tier, band };
 	});
 	tiered.sort((a, b) => a.tier - b.tier || a.i - b.i);
-	return tiered.map((t) => t.h);
+	return tiered;
+}
+
+export function rankHits(hits, opts = {}) {
+	if (!hits?.length) return hits;
+	const entries = computeRankedEntries(hits, opts);
+	// Nothing moved → hand back the caller's array (callers and tests rely on identity for the no-op case).
+	if (entries.every((t, idx) => t.i === idx)) return hits;
+	return entries.map((t) => t.h);
 }
 
 const RECENCY_SPAN_DAYS = { day: 1, week: 7, month: 30, year: 365 };
@@ -228,7 +238,10 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 	if (providerNames.length === 1) {
 		const name = providerNames[0];
 		const ctrl = new AbortController();
-		const timer = setTimeout(() => ctrl.abort(new Error("timeout")), singleTimeoutMs);
+		const timer = setTimeout(
+			() => ctrl.abort(Object.assign(new Error("timeout"), { abortKind: "timeout" })),
+			singleTimeoutMs,
+		);
 		try {
 			const val = await runner(name, outer ? AbortSignal.any([ctrl.signal, outer]) : ctrl.signal);
 			const hits = val?.hits?.length || 0;
@@ -265,7 +278,7 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 
 	await new Promise((resolve) => {
 		let finished = false;
-		const finish = () => {
+		const finish = (kind = "soft-timeout") => {
 			if (finished) return;
 			finished = true;
 			if (softTimer) clearTimeout(softTimer);
@@ -273,16 +286,19 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 			const ms = Date.now() - tStart;
 			for (let i = 0; i < controllers.length; i++) {
 				if (!results[i]) {
-					results[i] = { status: "rejected", name: providerNames[i], reason: "soft-timeout" };
+					const abortReason = kind === "outer"
+						? (outer?.reason ?? Object.assign(new Error("aborted"), { abortKind: "caller" }))
+						: Object.assign(new Error(kind), { abortKind: kind });
+					results[i] = { status: "rejected", name: providerNames[i], reason: kind === "outer" ? (abortReason?.message || "aborted") : kind };
 					timings[i] = { name: providerNames[i], ms, status: "cut", hits: 0 };
-					controllers[i].abort(new Error("soft-timeout"));
+					controllers[i].abort(abortReason);
 				}
 			}
 			resolve();
 		};
 
-		hardTimer = setTimeout(finish, hardTimeoutMs);
-		onOuterAbort = finish;
+		hardTimer = setTimeout(() => finish("hard-timeout"), hardTimeoutMs);
+		onOuterAbort = () => finish("outer");
 		outer?.addEventListener("abort", onOuterAbort, { once: true });
 
 		const rescheduleSoftDeadline = () => {
@@ -293,7 +309,7 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 			if (target >= softTarget) return;
 			softTarget = target;
 			if (softTimer) clearTimeout(softTimer);
-			softTimer = setTimeout(finish, Math.max(0, target - Date.now()));
+			softTimer = setTimeout(() => finish("soft-timeout"), Math.max(0, target - Date.now()));
 		};
 
 		const settle = (idx, record, timing) => {
@@ -346,14 +362,32 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 	return { fulfilled, errors, timings: timings.filter(Boolean) };
 }
 
-function getBaseHost(rawUrl) {
+const CC_SLDS = new Set(["com", "net", "org", "edu", "gov", "ac", "co", "or", "ne", "go"]);
+const MULTI_TENANT_BASES = new Set([
+	"github.io",
+	"gitlab.io",
+	"readthedocs.io",
+	"substack.com",
+	"pages.dev",
+	"vercel.app",
+	"netlify.app",
+	"blogspot.com",
+	"wordpress.com",
+	"notion.site",
+	"hashnode.dev",
+]);
+
+export function getBaseHost(rawUrl) {
 	try {
 		const host = new URL(String(rawUrl || "").trim()).hostname.toLowerCase().replace(/^www\./, "");
-		// Collapse common mobile / regional mirror subdomains (e.g. m.sina.cn, 3g.sina.com.cn, finance.sina.com.cn)
+		// Collapse common mobile / regional mirror subdomains (e.g. m.sina.cn, 3g.sina.com.cn, finance.sina.com.cn),
+		// while preserving 3-label country-code SLDs (com.tw, co.uk, edu.cn…) and multi-tenant hosts (user.github.io…).
 		const parts = host.split(".");
 		if (parts.length >= 3) {
 			const tail2 = parts.slice(-2).join(".");
-			if (tail2 === "com.cn" || tail2 === "net.cn" || tail2 === "org.cn" || tail2 === "co.uk" || tail2 === "co.jp") {
+			const tld = parts[parts.length - 1];
+			const sld = parts[parts.length - 2];
+			if (MULTI_TENANT_BASES.has(tail2) || (tld.length === 2 && CC_SLDS.has(sld))) {
 				return parts.slice(-3).join(".");
 			}
 			return tail2;
@@ -548,14 +582,18 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 			return false;
 		}
 
-		const host = getBaseHost(item.url);
-		if (maxPerHost > 0 && host && (hostCounts.get(host) || 0) >= maxPerHost) {
-			deferred.push({ item, titleFp });
-			return false;
+		// When options.rank is set, enforce maxPerHost AFTER ranking so a dated 3rd/4th hit from one host
+		// cannot jump back into the top results ahead of diverse hosts (while keeping penalized/stale hits behind).
+		if (!options.rank) {
+			const host = getBaseHost(item.url);
+			if (maxPerHost > 0 && host && (hostCounts.get(host) || 0) >= maxPerHost) {
+				deferred.push({ item, titleFp });
+				return false;
+			}
+			if (host) hostCounts.set(host, (hostCounts.get(host) || 0) + 1);
 		}
 
 		if (titleFp) seenTitles.add(titleFp);
-		if (host) hostCounts.set(host, (hostCounts.get(host) || 0) + 1);
 		picked.push(item);
 		return true;
 	};
@@ -600,7 +638,35 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 		picked.push(item);
 	}
 
-	const ordered = options.rank ? rankHits(picked, options.rank) : picked;
+	let ordered;
+	if (options.rank) {
+		const entries = computeRankedEntries(picked, options.rank);
+		if (maxPerHost > 0) {
+			// Apply per-host cap within each priority band (0 = clean fresh/undated, 1 = penalized/demoted/shell, 2 = stale):
+			// diverse hosts fill each band first, overflow backfills within the same band before spilling to worse bands.
+			ordered = [];
+			for (const bandId of [0, 1, 2]) {
+				const counts = new Map();
+				const diverse = [];
+				const overflow = [];
+				for (const entry of entries) {
+					if (entry.band !== bandId) continue;
+					const host = getBaseHost(entry.h.url);
+					if (host && (counts.get(host) || 0) >= maxPerHost) {
+						overflow.push(entry.h);
+					} else {
+						if (host) counts.set(host, (counts.get(host) || 0) + 1);
+						diverse.push(entry.h);
+					}
+				}
+				ordered.push(...diverse, ...overflow);
+			}
+		} else {
+			ordered = entries.map((e) => e.h);
+		}
+	} else {
+		ordered = picked;
+	}
 	return ordered.slice(0, finalLimit).map(({ _rankSum, _bestRank, _localeScore, ...clean }) => dropEmptyDates(clean));
 }
 

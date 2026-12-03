@@ -15,23 +15,35 @@ const TOOL_ALIASES = {
 	fetch_content: "fetch_content",
 };
 
-const INSTRUCTIONS =
-	"web_search: live multi-source web search (inline site: / -site:, recencyFilter for time-sensitive questions). " +
-	"fetch_content: clean Markdown of a URL; leave provider unset (GitHub/X routing is automatic), continue long pages with the offset " +
-	"from the footer (served from a 10-minute cache), pass objective to get only the relevant passages.";
+/**
+ * Server instructions = each enabled tool's promptGuidelines (the same text the Pi extension injects), so MCP
+ * clients learn about noCache, -site:, offsets and free-key signups too. The CLI-only `oms providers` hint is
+ * reworded for MCP hosts, which may have no shell.
+ */
+export function buildInstructions(tools) {
+	const lines = [];
+	for (const t of tools) {
+		for (const g of t.promptGuidelines || []) {
+			lines.push(`- ${g.replace("run `oms providers` once", "run `oms providers` (or `npx -y @oh-my-search/cli providers`) once")}`);
+		}
+	}
+	return lines.join("\n");
+}
 
 /**
  * Resolve a `--tools` list ("search,fetch", "web_search", …) into tool names. Throws on unknown entries.
  * @returns {string[]|null} null = all tools
  */
 export function resolveToolFilter(spec) {
-	if (spec === undefined || spec === null || String(spec).trim() === "" || String(spec).trim() === "all") return null;
+	if (spec === undefined || spec === null || String(spec).trim() === "all") return null;
 	const names = [];
 	for (const part of String(spec).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)) {
 		const name = TOOL_ALIASES[part];
 		if (!name) throw new Error(`Unknown tool "${part}" (use search, fetch, or both: --tools search,fetch)`);
 		if (!names.includes(name)) names.push(name);
 	}
+	// `--tools ""` or `--tools ,` would otherwise start a server with no tools (or, before, silently all of them).
+	if (!names.length) throw new Error("--tools needs at least one tool: search, fetch, or search,fetch");
 	return names;
 }
 
@@ -52,6 +64,7 @@ export function createMcpServer(options = {}) {
 	const allTools = options.tools || AGENT_TOOLS;
 	const enabled = options.enabledTools ? allTools.filter((t) => options.enabledTools.includes(t.name)) : allTools;
 	const toolsByName = new Map(enabled.map((t) => [t.name, t]));
+	const instructions = buildInstructions(enabled);
 	const inflight = new Map(); // request id key -> AbortController
 	const pending = new Set();
 	let initialized = false;
@@ -71,15 +84,22 @@ export function createMcpServer(options = {}) {
 		const name = params?.name;
 		const tool = toolsByName.get(name);
 		if (!tool) return rpcError(id, -32602, `Unknown tool: ${name}`);
-		const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
-		const controller = new AbortController();
+		const rawArgs = params?.arguments;
+		if (rawArgs !== undefined && rawArgs !== null && (typeof rawArgs !== "object" || Array.isArray(rawArgs))) {
+			return rpcError(id, -32602, "Invalid params: `arguments` must be an object");
+		}
+		const args = rawArgs || {};
 		const key = idKey(id);
+		// The spec forbids reusing an id while it is in flight: refuse instead of losing the first request's abort handle.
+		if (inflight.has(key)) return rpcError(id, -32600, `Request id ${JSON.stringify(id)} is already in flight`);
+		const controller = new AbortController();
 		inflight.set(key, controller);
 		const progressToken = params?._meta?.progressToken;
 		let progress = 0;
 		const onProgress =
 			progressToken !== undefined
 				? (message) => {
+						if (controller.signal.aborted) return; // no progress after notifications/cancelled
 						progress += 1;
 						send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken, progress, message } });
 					}
@@ -103,8 +123,13 @@ export function createMcpServer(options = {}) {
 		if (!msg || typeof msg !== "object" || Array.isArray(msg) || msg.jsonrpc !== "2.0") {
 			return rpcError(msg?.id, -32600, "Invalid Request");
 		}
-		const isRequest = Object.hasOwn(msg, "id") && msg.id !== null && msg.id !== undefined;
 		const { method, params } = msg;
+		// MCP: request ids must be a string or integer, never null. `"id": null` with a method is an invalid request
+		// (answered with id null); a missing id makes it a notification.
+		if (typeof method === "string" && Object.hasOwn(msg, "id") && (msg.id === null || !["string", "number"].includes(typeof msg.id))) {
+			return rpcError(null, -32600, "Invalid Request: id must be a string or number");
+		}
+		const isRequest = Object.hasOwn(msg, "id") && msg.id !== null && msg.id !== undefined;
 		if (typeof method !== "string") {
 			// A response to something we sent (we send no requests) — ignore.
 			return isRequest && !("result" in msg || "error" in msg) ? rpcError(msg.id, -32600, "Invalid Request") : null;
@@ -130,7 +155,7 @@ export function createMcpServer(options = {}) {
 						protocolVersion,
 						capabilities: { tools: { listChanged: false } },
 						serverInfo: { name: SERVER_NAME, title: "oh-my-search", version },
-						instructions: INSTRUCTIONS,
+						instructions,
 					},
 				};
 			}

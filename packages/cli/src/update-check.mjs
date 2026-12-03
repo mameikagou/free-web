@@ -4,7 +4,7 @@ import path from "node:path";
 
 import core from "./core.mjs";
 
-const { getCacheDir, isTruthy, readEnv } = core;
+const { getCacheDir, isTruthy, readEnv, readJsonFile, writeJsonFileAtomic } = core;
 
 // Read-only "new version available" hint. The command itself never waits on the network:
 // it only reads a local state file; a detached child refreshes that file at most once per 24h.
@@ -14,34 +14,68 @@ export const UPDATE_RETRY_MS = 6 * 60 * 60 * 1000; // after a failed check
 const SPAWN_GUARD_MS = 2 * 60 * 1000; // concurrent CLI calls spawn at most one checker
 
 export const NPM_INSTALL_SPEC = "github:mameikagou/oh-my-search";
+export const STANDALONE_NPM_SPEC = "@oh-my-search/cli@latest";
 
 /** OMS_NO_UPDATE_CHECK=1 (legacy FREE_WEB_NO_UPDATE_CHECK=1 still honored). */
 export function isUpdateCheckDisabled(env = process.env) {
 	return isTruthy(readEnv("NO_UPDATE_CHECK", env));
 }
 
+/** Package name in `<dir>/package.json`, or "" when it can't be read. */
+function packageNameAt(dir) {
+	try {
+		return String(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))?.name || "");
+	} catch {
+		return "";
+	}
+}
+
+function realpathOr(p) {
+	try {
+		return fs.realpathSync(p);
+	} catch {
+		return path.resolve(p);
+	}
+}
+
 /**
- * How this copy was installed: a git checkout (walk up from `fromDir` to the first dir holding .git)
- * or anything else (npm global install, npx cache).
- * @returns {{ kind: "git", dir: string } | { kind: "npm" }}
+ * How this copy was installed.
+ *   - git: only an oh-my-search checkout. The first `.git` found walking up from `fromDir` (packages/cli) must sit in
+ *     a dir whose package.json is named "oh-my-search" and whose packages/cli is this very CLI. Anything else
+ *     (a host project vendoring us, a monorepo, a dotfiles repo) is never `git pull`ed. Never under node_modules.
+ *   - npm: everything else; `spec` is what `npm i -g` should install (the root package from GitHub, or the
+ *     standalone @oh-my-search/cli package when this CLI was installed on its own).
+ * @returns {{ kind: "git", dir: string } | { kind: "npm", spec: string }}
  */
 export function detectInstall(fromDir) {
-	let dir = fromDir ? path.resolve(fromDir) : "";
-	for (let i = 0; dir && i < 6; i++) {
-		if (fs.existsSync(path.join(dir, ".git"))) return { kind: "git", dir };
+	const start = fromDir ? path.resolve(fromDir) : "";
+	const standalone =
+		Boolean(start) &&
+		packageNameAt(start) === "@oh-my-search/cli" &&
+		packageNameAt(path.resolve(start, "..", "..")) !== "oh-my-search";
+	const npm = { kind: "npm", spec: standalone ? STANDALONE_NPM_SPEC : NPM_INSTALL_SPEC };
+	if (!start || start.split(path.sep).includes("node_modules")) return npm;
+	let dir = start;
+	for (let i = 0; i < 6; i++) {
+		if (fs.existsSync(path.join(dir, ".git"))) {
+			const ours =
+				packageNameAt(dir) === "oh-my-search" && realpathOr(path.join(dir, "packages", "cli")) === realpathOr(start);
+			return ours ? { kind: "git", dir } : npm;
+		}
 		const parent = path.dirname(dir);
 		if (parent === dir) break;
 		dir = parent;
 	}
-	return { kind: "npm" };
+	return npm;
 }
 
-/** The update command for an install: { display, file, args }. */
-export function updateCommandFor(install) {
+/** npm on Windows is a .cmd shim: it needs a shell (Node refuses to spawn .cmd/.bat directly since 20.12). */
+export function updateCommandFor(install, platform = process.platform) {
 	if (install?.kind === "git") {
-		return { display: `git -C ${install.dir} pull --ff-only`, file: "git", args: ["-C", install.dir, "pull", "--ff-only"] };
+		return { display: `git -C ${install.dir} pull --ff-only`, file: "git", args: ["-C", install.dir, "pull", "--ff-only"], shell: false };
 	}
-	return { display: `npm i -g ${NPM_INSTALL_SPEC}`, file: "npm", args: ["i", "-g", NPM_INSTALL_SPEC] };
+	const spec = install?.spec || NPM_INSTALL_SPEC;
+	return { display: `npm i -g ${spec}`, file: "npm", args: ["i", "-g", spec], shell: platform === "win32" };
 }
 
 function stateFile() {
@@ -49,23 +83,13 @@ function stateFile() {
 }
 
 export function readUpdateState() {
-	try {
-		const s = JSON.parse(fs.readFileSync(stateFile(), "utf8"));
-		return s && typeof s === "object" ? s : null;
-	} catch {
-		return null;
-	}
+	const s = readJsonFile(stateFile());
+	return Object.keys(s).length ? s : null;
 }
 
+/** @returns {boolean} false when the cache dir is not writable */
 function writeUpdateState(state) {
-	try {
-		fs.mkdirSync(getCacheDir(), { recursive: true, mode: 0o700 });
-		const tmp = `${stateFile()}.${process.pid}.tmp`;
-		fs.writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
-		fs.renameSync(tmp, stateFile());
-	} catch {
-		// non-fatal
-	}
+	return writeJsonFileAtomic(stateFile(), state);
 }
 
 /** Numeric semver compare; a prerelease sorts before its release. Returns -1, 0 or 1. */
@@ -107,7 +131,8 @@ export function maybeScheduleUpdateCheck(scriptPath, { env = process.env } = {})
 	try {
 		const state = readUpdateState();
 		if (!isUpdateCheckDue(state)) return false;
-		writeUpdateState({ ...(state || {}), checkingAt: Date.now() });
+		// Unwritable cache dir: the guard can't be recorded, so every call would spawn a checker. Skip instead.
+		if (!writeUpdateState({ ...(state || {}), checkingAt: Date.now() })) return false;
 		const child = spawn(process.execPath, [scriptPath, "--internal-update-check"], {
 			detached: true,
 			stdio: "ignore",

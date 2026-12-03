@@ -11,10 +11,10 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import { createStore } from "../cache.mjs";
 import { getCacheDir } from "../config.mjs";
+import { readJsonFile, writeJsonFileAtomic } from "../state-file.mjs";
 import { decodeHtmlEntities, htmlToMarkdown } from "../html.mjs";
 import { fetchText, USER_AGENT } from "../http.mjs";
 
@@ -55,7 +55,8 @@ export function parseGithubUrl(rawUrl) {
 		return null;
 	}
 	const host = u.hostname.toLowerCase().replace(/^www\./, "");
-	const segs = u.pathname.split("/").filter(Boolean).map((s) => {
+	const rawSegs = u.pathname.split("/").filter(Boolean);
+	const segs = rawSegs.map((s) => {
 		try {
 			return decodeURIComponent(s);
 		} catch {
@@ -67,6 +68,7 @@ export function parseGithubUrl(rawUrl) {
 	if (host === "raw.githubusercontent.com") {
 		if (segs.length < 4) return null;
 		const [owner, repo, ...rest] = segs;
+		if (!isSafeRepoName(owner) || !isSafeRepoName(repo) || !rest.every(isSafePathSegment)) return null;
 		return { kind: "blob", owner, repo, rawPath: rest.join("/"), ref: rest[0], filePath: rest.slice(1).join("/"), fragment };
 	}
 	if (host !== "github.com") return null;
@@ -75,7 +77,12 @@ export function parseGithubUrl(rawUrl) {
 	const repo = repoRaw.replace(/\.git$/i, "");
 	if (RESERVED_OWNERS.has(owner.toLowerCase())) return null;
 
+	if (!isSafeRepoName(owner) || !isSafeRepoName(repo)) return null;
+
 	if (section === "blob" && rest.length >= 2) {
+		// Segments are re-encoded one by one for raw.githubusercontent.com, so a decoded `..` or an encoded `%2F`
+		// would let `/nodejs/node/blob/main/..%2F..%2F..%2Fother%2Frepo%2F…` read another repository. Reject.
+		if (!rest.every(isSafePathSegment)) return null;
 		return { kind: "blob", owner, repo, rawPath: rest.join("/"), ref: rest[0], filePath: rest.slice(1).join("/"), fragment };
 	}
 	if ((section === "issues" || section === "pull") && /^\d+$/.test(rest[0] || "")) {
@@ -87,6 +94,17 @@ export function parseGithubUrl(rawUrl) {
 		if (rest[0] === "tag" && rest.length >= 2) return { kind: "releases", owner, repo, tag: rest.slice(1).join("/"), fragment };
 	}
 	return null;
+}
+
+const REPO_NAME_RE = /^[A-Za-z0-9_.-]+$/;
+
+function isSafeRepoName(name) {
+	return REPO_NAME_RE.test(name) && name !== "." && name !== "..";
+}
+
+/** A decoded path segment that can't climb out of, or re-split, the repo path. */
+function isSafePathSegment(seg) {
+	return Boolean(seg) && seg !== "." && seg !== ".." && !/[\\/]/.test(seg) && !/[\u0000-\u001f]/.test(seg);
 }
 
 export function isGithubFetchUrl(rawUrl) {
@@ -149,26 +167,17 @@ function stateFile() {
 }
 
 function loadRateState() {
-	try {
-		return JSON.parse(fs.readFileSync(stateFile(), "utf8")) || {};
-	} catch {
-		return {};
-	}
+	return readJsonFile(stateFile());
 }
 
 function saveRateState(state) {
-	try {
-		fs.mkdirSync(getCacheDir(), { recursive: true, mode: 0o700 });
-		const tmp = `${stateFile()}.${process.pid}.tmp`;
-		fs.writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
-		fs.renameSync(tmp, stateFile());
-	} catch {
-		// non-fatal
-	}
+	writeJsonFileAtomic(stateFile(), state); // non-fatal on failure
 }
 
 function recordRate(authKind, headers) {
-	const remaining = Number(headers?.get?.("x-ratelimit-remaining"));
+	// A missing header must stay "unknown" — Number(null) would read as 0 and fake an exhausted quota.
+	const rawRemaining = headers?.get?.("x-ratelimit-remaining");
+	const remaining = rawRemaining == null || rawRemaining === "" ? NaN : Number(rawRemaining);
 	const reset = Number(headers?.get?.("x-ratelimit-reset"));
 	const limit = Number(headers?.get?.("x-ratelimit-limit"));
 	const resource = String(headers?.get?.("x-ratelimit-resource") || "core");
@@ -417,6 +426,9 @@ async function fetchLatestComments(ctx, base, count) {
 async function fetchBlob(route, auth, signal) {
 	const encodedPath = route.rawPath.split("/").map(encodeURIComponent).join("/");
 	const rawUrl = `https://raw.githubusercontent.com/${route.owner}/${route.repo}/${encodedPath}`;
+	if (!new URL(rawUrl).pathname.startsWith(`/${route.owner}/${route.repo}/`)) {
+		throw new Error("unsafe GitHub blob path");
+	}
 	const attempt = async (token) => {
 		const headers = { "user-agent": USER_AGENT, accept: "text/plain,*/*;q=0.8" };
 		if (token) headers.authorization = `Bearer ${token}`;
@@ -491,7 +503,19 @@ async function fetchPull(route, ctx) {
 	tasks.push(fetchLatestComments(ctx, issueBase, pr.comments || 0).catch((e) => ({ comments: [], note: `(comments unavailable: ${e.message})` })));
 	if (commitCount && canAfford(ctx, 2)) {
 		const page = Math.max(1, Math.ceil(commitCount / 100));
-		tasks.push(ghApi(`${repoBase}/pulls/${route.number}/commits?per_page=100&page=${page}`, ctx).catch(() => null));
+		const commitsPage = (n) => ghApi(`${repoBase}/pulls/${route.number}/commits?per_page=100&page=${n}`, ctx);
+		tasks.push(
+			commitsPage(page)
+				.then(async (last) => {
+					// A short last page (e.g. commit 101 alone on page 2) would hide the recent history: add the page before.
+					if (Array.isArray(last) && last.length < 10 && page > 1 && canAfford(ctx, 2)) {
+						const prev = await commitsPage(page - 1).catch(() => null);
+						if (Array.isArray(prev)) return [...prev, ...last];
+					}
+					return last;
+				})
+				.catch(() => null),
+		);
 	} else {
 		tasks.push(Promise.resolve(null));
 	}
@@ -684,8 +708,9 @@ export async function fetchGithub(url, opts = {}) {
 		const visibility = auth.token ? resolveRepoPublic(route, ctx) : null;
 		try {
 			const res = await fetchReleases(route, ctx);
-			return finalize(res, ctx, auth, visibility, route);
+			return await finalize(res, ctx, auth, visibility, route);
 		} catch (err) {
+			await settle(visibility);
 			if (err instanceof GithubQuotaError) return fetchReleasesAtom(route, signal);
 			throw err;
 		}
@@ -695,14 +720,30 @@ export async function fetchGithub(url, opts = {}) {
 	if (!canAfford(ctx, 1)) throw quotaError(authKind);
 	// With a token, issue payloads can't tell public from private (PRs carry base.repo.private).
 	const visibility = auth.token && route.kind !== "pull" ? resolveRepoPublic(route, ctx) : null;
-	const res = route.kind === "pull" ? await fetchPull(route, ctx) : await fetchIssue(route, ctx);
+	let res;
+	try {
+		res = route.kind === "pull" ? await fetchPull(route, ctx) : await fetchIssue(route, ctx);
+	} catch (err) {
+		// Don't leave the speculative repo lookup running detached after we've given up (it would still spend
+		// quota and write state after the caller already fell back to another reader).
+		await settle(visibility);
+		throw err;
+	}
 	return finalize(res, ctx, auth, visibility, route);
+}
+
+/** Wait for an optional side request without letting its outcome matter. */
+async function settle(promise) {
+	if (promise) await Promise.allSettled([promise]);
 }
 
 async function finalize(res, ctx, auth, visibility, route) {
 	const { knownPublic: fromPayload, ...rest } = res;
 	let knownPublic = typeof fromPayload === "boolean" ? fromPayload : undefined;
 	if (auth.token && knownPublic !== undefined) {
+		// The payload already answered (issue URL rerouted to a PR): the speculative lookup is moot, but let it
+		// finish here so it can't outlive this call; its (equal) answer is overwritten by the payload's below.
+		await settle(visibility);
 		if (knownRepoPublic(route.owner, route.repo) !== knownPublic) recordRepoPublic(route.owner, route.repo, knownPublic);
 	} else if (auth.token && visibility) {
 		knownPublic = await visibility;

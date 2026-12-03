@@ -6,9 +6,13 @@
  * keyword query so each provider can translate domains into its native filter.
  */
 
-// The left boundary also accepts "(" so `(site:a.com OR site:b.com) words` is parsed; the "(" is kept for the cleaner.
-const SITE_TOKEN_RE = /(^|[\s(])site:([^\s)"']+)/gi;
-const EXCLUDE_SITE_TOKEN_RE = /(^|[\s(])-site:([^\s)"']+)/gi;
+import { domainToASCII } from "node:url";
+
+// The left boundary also accepts "(" / CJK punctuation so `(site:a.com OR site:b.com)` and
+// `-site:a.com，-site:b.com` are parsed; stop before whitespace, parens, quotes, or CJK/list punctuation
+// (including `。`, which domainToASCII would otherwise treat as a DNS dot separator).
+const SITE_TOKEN_RE = /(^|[\s(（，,;；、。！？])site:([^\s()（）"'，,;；、。！？]+)/gi;
+const EXCLUDE_SITE_TOKEN_RE = /(^|[\s(（，,;；、。！？])-site:([^\s()（）"'，,;；、。！？]+)/gi;
 
 /**
  * Path segments that carry no topical signal (locales, section names, URL plumbing).
@@ -29,7 +33,7 @@ const GENERIC_PATH_SEGMENTS = new Set([
  * @returns {{ host: string, pathPrefix: string, pathTerms: string[] }}
  */
 export function parseSiteTarget(raw) {
-	let s = String(raw || "").trim();
+	let s = String(raw || "").trim().replace(/[.,;:!?。，；：！？]+$/, "");
 	s = s.replace(/^https?:\/\//i, "");
 	const cut = s.search(/[/?#]/);
 	const hostPart = cut === -1 ? s : s.slice(0, cut);
@@ -66,6 +70,7 @@ export function cleanBooleanResidue(text) {
 		const before = s;
 		s = s
 			.replace(/\(\s*(?:(?:OR|AND)\s*)*\)/g, " ") // `( )`, `( OR )`, `(OR AND)`
+			.replace(/（\s*(?:(?:OR|AND)\s*)*）/g, " ") // empty full-width parens
 			.replace(/\(\s*(?:OR|AND)\s+/g, "(") // `(OR x` → `(x`
 			.replace(/\s+(?:OR|AND)\s*\)/g, ")") // `x OR)` → `x)`
 			.replace(/\b(OR|AND)(?:\s+(?:OR|AND)\b)+/g, "$1") // `OR OR`, `OR AND` → first
@@ -116,6 +121,8 @@ export function buildKeywordQuery(parsed, { skipHosts = [], hostFallback = true 
 	const joined = [...extra, base].filter(Boolean).join(" ").trim();
 	if (joined || !hostFallback) return joined;
 	if (parsed?.domains?.length && parsed?.inlineSites?.length) return parsed.domains.join(" ");
+	// If the entire query was `-site:...` exclusion operators with no search words, never echo them back as keywords.
+	if (parsed?.inlineExcludes?.length || parsed?.excludePathFilters?.length) return "";
 	return String(parsed?.rawQuery || "").trim();
 }
 
@@ -131,8 +138,18 @@ export function normalizeHost(raw) {
 	let s = String(raw || "").trim().toLowerCase();
 	s = s.replace(/^https?:\/\//, "");
 	s = s.split(/[/?#]/, 1)[0];
+	s = s.replace(/[.,;:!?。，；：！？]+$/, "");
 	s = s.replace(/^www\./, "").replace(/\.+$/, "");
-	return s;
+	if (!s || /[\s"'()<>\\]/.test(s)) return "";
+	const ascii = domainToASCII(s);
+	if (!ascii) return "";
+	try {
+		const host = new URL(`http://${ascii}`).hostname.toLowerCase().replace(/^www\./, "").replace(/\.+$/, "");
+		if (!host || !host.includes(".") || !/^[a-z0-9.-]+$/.test(host) || host.startsWith(".") || host.includes("..")) return "";
+		return host;
+	} catch {
+		return "";
+	}
 }
 
 export function matchesDomain(host, targetDomain) {
@@ -147,27 +164,27 @@ export function parseSearchQuery(rawQuery, explicitDomains, explicitExcludeDomai
 	const foundExcludes = [];
 	const siteTargets = [];
 	const excludePathFilters = [];
-	const keepParen = (pre) => (pre === "(" ? "(" : " ");
+	const keepParen = (pre) => (pre === "(" || pre === "（" ? pre : " ");
 
 	const stripped = input
 		.replace(EXCLUDE_SITE_TOKEN_RE, (_match, pre, rawTarget) => {
 			const target = parseSiteTarget(rawTarget);
-			if (target.host && target.pathPrefix) {
+			if (!target.host) return _match;
+			if (target.pathPrefix) {
 				// `-site:host/path` excludes only that section locally; excluding the whole host upstream would be wrong.
 				if (!excludePathFilters.some((f) => f.host === target.host && f.pathPrefix === target.pathPrefix)) {
 					excludePathFilters.push({ host: target.host, pathPrefix: target.pathPrefix });
 				}
-			} else if (target.host && !foundExcludes.includes(target.host)) {
+			} else if (!foundExcludes.includes(target.host)) {
 				foundExcludes.push(target.host);
 			}
 			return keepParen(pre);
 		})
 		.replace(SITE_TOKEN_RE, (_match, pre, rawTarget) => {
 			const target = parseSiteTarget(rawTarget);
-			if (target.host) {
-				if (!foundHosts.includes(target.host)) foundHosts.push(target.host);
-				siteTargets.push(target);
-			}
+			if (!target.host) return _match;
+			if (!foundHosts.includes(target.host)) foundHosts.push(target.host);
+			siteTargets.push(target);
 			return keepParen(pre);
 		});
 
@@ -200,6 +217,7 @@ export function parseSearchQuery(rawQuery, explicitDomains, explicitExcludeDomai
 		domains: mergedDomains.length ? mergedDomains : undefined,
 		excludeDomains: mergedExcludes.length ? mergedExcludes : undefined,
 		inlineSites: foundHosts,
+		inlineExcludes: foundExcludes,
 		siteTargets,
 		pathFilters: pathFilters.length ? pathFilters : undefined,
 		excludePathFilters: excludePathFilters.length ? excludePathFilters : undefined,

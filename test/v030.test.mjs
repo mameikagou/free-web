@@ -768,8 +768,12 @@ test("update check: version compare, due logic, notice wording, background fetch
 
 	const gitDir = fs.mkdtempSync(path.join(TMP, "inst-"));
 	fs.mkdirSync(path.join(gitDir, ".git"));
-	assert.equal(uc.updateNotice({ currentVersion: "0.3.0", installDir: gitDir, state: { latestVersion: "0.3.0" } }), null);
-	assert.match(uc.updateNotice({ currentVersion: "0.3.0", installDir: gitDir, state: { latestVersion: "0.3.1" } }), new RegExp(`v0\\.3\\.1 is available.*git -C ${gitDir} pull --ff-only.*OMS_NO_UPDATE_CHECK=1`));
+	// v0.4.5: only an oh-my-search checkout whose packages/cli is the CLI itself counts as a git install.
+	fs.writeFileSync(path.join(gitDir, "package.json"), JSON.stringify({ name: "oh-my-search" }));
+	fs.mkdirSync(path.join(gitDir, "packages", "cli"), { recursive: true });
+	const cliDir = path.join(gitDir, "packages", "cli");
+	assert.equal(uc.updateNotice({ currentVersion: "0.3.0", installDir: cliDir, state: { latestVersion: "0.3.0" } }), null);
+	assert.match(uc.updateNotice({ currentVersion: "0.3.0", installDir: cliDir, state: { latestVersion: "0.3.1" } }), new RegExp(`v0\\.3\\.1 is available.*git -C ${gitDir} pull --ff-only.*OMS_NO_UPDATE_CHECK=1`));
 	assert.match(uc.updateNotice({ currentVersion: "0.3.0", installDir: TMP + "/nope", state: { latestVersion: "1.0.0" } }), /npm i -g github:mameikagou\/oh-my-search/);
 
 	const v = await uc.runUpdateCheck({ fetchImpl: async () => jsonResponse({ version: "9.9.9" }) });

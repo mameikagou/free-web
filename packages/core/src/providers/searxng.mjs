@@ -25,7 +25,21 @@ export async function searchSearxng(query, opts) {
 		);
 	}
 
-	const url = new URL("/search", endpoint.endsWith("/") ? endpoint : `${endpoint}/`);
+	// Relative "search" keeps a sub-path instance (https://host/searx/ → /searx/search); "/search" would drop it.
+	const url = new URL("search", endpoint.endsWith("/") ? endpoint : `${endpoint}/`);
+	// fetch() refuses URLs with embedded credentials and echoes the URL (password included) in its error:
+	// move `user:pass@` into a Basic auth header instead.
+	const safeDecode = (s) => {
+		try {
+			return decodeURIComponent(s);
+		} catch {
+			return s;
+		}
+	};
+	const urlUser = safeDecode(url.username || "");
+	const urlPass = safeDecode(url.password || "");
+	url.username = "";
+	url.password = "";
 	url.searchParams.set("q", appendExcludeSites(buildDomainQuery(query, domains), excludeDomains));
 	url.searchParams.set("format", "json");
 	url.searchParams.set("safesearch", "0");
@@ -42,6 +56,8 @@ export async function searchSearxng(query, opts) {
 	} else if (config.searxng.basicUsername && config.searxng.basicPassword) {
 		const cred = Buffer.from(`${config.searxng.basicUsername}:${config.searxng.basicPassword}`).toString("base64");
 		headers.authorization = `Basic ${cred}`;
+	} else if (urlUser || urlPass) {
+		headers.authorization = `Basic ${Buffer.from(`${urlUser}:${urlPass}`).toString("base64")}`;
 	}
 
 	const { response, body } = await fetchText(url.href, {

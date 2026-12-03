@@ -1,6 +1,7 @@
-import fs from "node:fs";
 import path from "node:path";
-import { getCacheDir, readJsonSafe } from "../config.mjs";
+import { getCacheDir } from "../config.mjs";
+import { matchesDomain } from "../query.mjs";
+import { readJsonFile, updateJsonFile } from "../state-file.mjs";
 import {
 	appendExcludeSites,
 	buildDomainQuery,
@@ -34,18 +35,12 @@ function statePath() {
 }
 
 function loadState() {
-	const raw = readJsonSafe(statePath());
-	return raw && typeof raw === "object" ? raw : {};
+	return readJsonFile(statePath());
 }
 
+/** Atomic read-merge-write (0700 dir / 0600 file); failures are non-fatal. */
 function saveState(patch) {
-	try {
-		const p = statePath();
-		fs.mkdirSync(path.dirname(p), { recursive: true });
-		fs.writeFileSync(p, JSON.stringify({ ...loadState(), ...patch }), { mode: 0o600 });
-	} catch {
-		// Cache write failure is non-fatal
-	}
+	updateJsonFile(statePath(), (current) => ({ ...current, ...patch }));
 }
 
 export function isAnysearchCoolingDown(config) {
@@ -118,12 +113,12 @@ export function extractAnysearchDate(item) {
 
 export function filterAnysearchByDomains(hits, domains) {
 	if (!domains?.length) return hits;
-	const lowered = domains.map((d) => d.toLowerCase().replace(/^www\./, ""));
-	const wantsX = lowered.some((d) => d === "x.com" || d === "twitter.com");
+	// matchesDomain is punycode-aware: `site:例え.jp` and a result on xn--r8jz45g.jp match either way round.
+	const wantsX = domains.some((d) => matchesDomain("x.com", d) || matchesDomain("twitter.com", d));
 	return hits.filter((h) => {
 		try {
 			const host = new URL(h.url).hostname.toLowerCase().replace(/^www\./, "");
-			if (lowered.some((d) => host === d || host.endsWith(`.${d}`))) return true;
+			if (domains.some((d) => matchesDomain(host, d))) return true;
 			if (wantsX && (host === "x.latent.space" || host === "xcancel.com" || /^nitter\.[a-z0-9.-]+$/i.test(host))) {
 				return true;
 			}

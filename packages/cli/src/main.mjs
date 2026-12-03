@@ -409,8 +409,8 @@ export async function cmdUpdate(argv, deps = {}) {
 		return;
 	}
 	console.log(`Running: ${command.display}`);
-	const run = deps.run || ((file, args) => spawnSync(file, args, { stdio: "inherit" }).status);
-	const status = run(command.file, command.args);
+	const run = deps.run || ((file, args, opts) => spawnSync(file, args, { stdio: "inherit", ...opts }).status);
+	const status = run(command.file, command.args, { shell: command.shell });
 	if (status !== 0) {
 		console.error(`Update command failed (exit ${status ?? "?"}). Run it yourself: ${command.display}`);
 		process.exitCode = 1;

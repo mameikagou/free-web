@@ -23,8 +23,12 @@ const STOPWORDS = new Set(
 	).split(/\s+/),
 );
 
-const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const TOKEN_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|[\p{L}\p{N}_]+(?:[.'+#-][\p{L}\p{N}_]+)*/gu;
+const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC]/u;
+// CJK runs (incl. the prolonged sound mark ー) and non-CJK words are separate alternatives: the Latin branch must not
+// swallow Han/Kana/Hangul, otherwise "使用Python编写脚本" becomes one "python编写脚本" token.
+const CJK_CLASS = "\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\u30FC";
+const WORD_CHAR = `(?:(?![${CJK_CLASS}])[\\p{L}\\p{N}_])`;
+const TOKEN_RE = new RegExp(`[${CJK_CLASS}]+|${WORD_CHAR}+(?:[.'+#-]${WORD_CHAR}+)*`, "gu");
 
 function stem(word) {
 	if (!/^\p{L}+$/u.test(word)) return word;
@@ -61,7 +65,18 @@ export function tokenize(text) {
 	return out;
 }
 
-const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
+// Linear: no nested lazy/greedy quantifiers over whitespace (the old /^(#{1,6})\s+(.+?)\s*#*\s*$/ backtracked
+// O(n^2) on a heading full of spaces: 10k spaces took ~145 s). Closing #s are trimmed by headingTitle().
+const HEADING_RE = /^(#{1,6})[ \t]+(\S.*)$/;
+
+function headingTitle(raw) {
+	let t = raw.trimEnd();
+	let end = t.length;
+	while (end > 0 && t[end - 1] === "#") end -= 1;
+	// Only a run of #s separated by whitespace is a closing sequence ("C#" keeps its #).
+	if (end < t.length && (end === 0 || /[ \t]/.test(t[end - 1]))) t = t.slice(0, end).trimEnd();
+	return t;
+}
 const FENCE_RE = /^\s*(```|~~~)/;
 
 /**
@@ -113,7 +128,7 @@ export function splitMarkdownBlocks(markdown) {
 			flush();
 			const level = hm[1].length;
 			while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
-			stack.push({ level, title: hm[2].replace(/[*_`]/g, "").trim() });
+			stack.push({ level, title: headingTitle(hm[2]).replace(/[*_`]/g, "").trim() });
 			continue;
 		}
 		if (!line.trim()) {

@@ -27,7 +27,9 @@ export function parseWikipediaResponse(parsed, lang = "en") {
 		.map((item) => {
 			const title = String(item?.title || "").trim();
 			if (!title) return null;
-			const slug = encodeURIComponent(title.replace(/ /g, "_"));
+			// Wikipedia's canonical form keeps ':' ',' '/' readable (Talk:Foo, AC/DC); everything else is escaped,
+			// so titles with '?', '#', '&' or '%' still produce a valid article URL.
+			const slug = encodeURIComponent(title.replace(/ /g, "_")).replace(/%3A/gi, ":").replace(/%2C/gi, ",").replace(/%2F/gi, "/");
 			return {
 				title,
 				url: `https://${lang}.wikipedia.org/wiki/${slug}`,

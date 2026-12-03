@@ -3,11 +3,11 @@ import { buildDomainQuery, fetchText, normalizeDateTag, normalizeTimestamp, rece
 const KEENABLE_ORIGIN = "https://api.keenable.ai";
 
 function buildHeaders(config) {
-	const apiKey = config.keys.keenable;
+	const apiKey = config?.keys?.keenable;
 	const headers = {
 		"content-type": "application/json",
 		accept: "application/json",
-		"x-keenable-title": config.clientName || "oh-my-search",
+		"x-keenable-title": config?.clientName || "oh-my-search",
 	};
 	if (apiKey) headers["x-api-key"] = apiKey;
 	return { headers, hasKey: Boolean(apiKey) };

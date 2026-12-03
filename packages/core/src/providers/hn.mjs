@@ -3,12 +3,17 @@ import { fetchText, normalizeDateTag, recencyToIsoDate } from "../http.mjs";
 const HN_SEARCH_URL = "https://hn.algolia.com/api/v1/search";
 const HN_ITEM_URL = "https://news.ycombinator.com/item?id=";
 
+/** String.fromCodePoint throws RangeError above U+10FFFF (e.g. `&#99999999;` in a comment): use U+FFFD instead. */
+function safeCodePoint(cp) {
+	return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "\uFFFD";
+}
+
 function stripHtmlTags(raw) {
 	return String(raw || "")
 		.replace(/<p>/gi, " ")
 		.replace(/<[^>]+>/g, " ")
-		.replace(/&#x([0-9a-f]+);/gi, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
-		.replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)))
+		.replace(/&#x([0-9a-f]+);/gi, (_m, hex) => safeCodePoint(parseInt(hex, 16)))
+		.replace(/&#(\d+);/g, (_m, dec) => safeCodePoint(parseInt(dec, 10)))
 		.replace(/&quot;/g, '"')
 		.replace(/&amp;/g, "&")
 		.replace(/&lt;/g, "<")

@@ -56,6 +56,16 @@ function stripTags(html) {
 		.trim();
 }
 
+/** Drop tags and collapse whitespace but keep entities escaped (htmlToMarkdown decodes once at the very end). */
+function stripTagsKeepEntities(html) {
+	return String(html || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Re-escape text that is already decoded so the final single decode pass leaves it unchanged. */
+function escapeForFinalDecode(text) {
+	return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 function resolveHref(rawHref, baseUrl) {
 	const href = decodeHtmlEntities(rawHref || "").trim();
 	if (!href || href.startsWith("#") || /^(javascript|mailto|tel|data):/i.test(href)) {
@@ -228,7 +238,7 @@ const PROSE_RUN_MIN = 20;
  */
 function pickByTextDensity(html) {
 	const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>/g;
-	const root = { tag: "#root", innerStart: 0, innerEnd: html.length, prose: 0, text: 0 };
+	const root = { tag: "#root", innerStart: 0, innerEnd: html.length, prose: 0, text: 0, linkDepth: 0 };
 	const stack = [root];
 	const nodes = [];
 	let inLink = 0;
@@ -253,7 +263,10 @@ function pickByTextDensity(html) {
 		}
 		if (!SCORE_CONTAINERS.has(tag) || (!close && m[0].endsWith("/>"))) continue;
 		if (!close) {
-			stack.push({ tag, innerStart: last, innerEnd: -1, prose: 0, text: 0 });
+			// A block container opened inside a link is a card (`<a><div>headline + summary</div></a>`): its text is
+			// the page's content on hub/listing pages, so it counts as prose. The link depth is restored on close.
+			stack.push({ tag, innerStart: last, innerEnd: -1, prose: 0, text: 0, linkDepth: inLink });
+			inLink = 0;
 			continue;
 		}
 		let i = stack.length - 1;
@@ -266,7 +279,9 @@ function pickByTextDensity(html) {
 			parent.prose += node.prose;
 			parent.text += node.text;
 			nodes.push(node);
-			inLink = 0;
+			// Back to the link depth the container was opened at: closing a card's inner block does not end the
+			// enclosing link, and a link left unclosed inside the container does not leak past it.
+			inLink = node.linkDepth;
 		}
 	}
 	addText(last, html.length);
@@ -350,56 +365,61 @@ function pickPrimaryContainer(html) {
 	if (picked && linkStats(picked).linkText / Math.max(1, stripTags(picked).length) > 0.5) picked = null;
 	if (!picked) picked = pickByTextDensity(cleaned) ?? stripLooseChrome(cleaned);
 
-	const baseline = pickPrimaryContainerConservative(body);
 	const pickedLen = stripTags(picked).length;
+	// The safety net can only trigger below SAFETY_MIN_CHARS: skip the second (conservative) pass otherwise.
+	if (pickedLen >= SAFETY_MIN_CHARS) return picked;
+	const baseline = pickPrimaryContainerConservative(body);
 	const baselineLen = stripTags(baseline).length;
-	if (pickedLen < SAFETY_RATIO * baselineLen && pickedLen < SAFETY_MIN_CHARS) return baseline;
+	if (pickedLen < SAFETY_RATIO * baselineLen) return baseline;
 	return picked;
 }
 
 export function htmlToMarkdown(html, url) {
 	const raw = String(html || "");
 	const title = extractTitle(raw, url);
-	let chunk = pickPrimaryContainer(raw);
+	// Entities are decoded exactly once, at the end. Every step below works on still-escaped text, so `&lt;T&gt;`
+	// in a heading, link or inline code can't turn into a `<T>` tag that the final tag strip would delete, and
+	// `&amp;lt;` stays the literal text `&lt;`. Code blocks are decoded on their own and parked behind
+	// private-use placeholders (stripped from the input first, so page text can't collide with them).
+	let chunk = pickPrimaryContainer(raw).replace(/[\uE000\uE001]/g, "");
 
 	// Preserve fenced code blocks before collapsing inline whitespace.
 	const codeBlocks = [];
 	chunk = chunk.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, (_, inner) => {
 		const code = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\r\n?/g, "\n").trim();
-		const token = `@@CODEBLOCK_${codeBlocks.length}@@`;
 		codeBlocks.push(code ? `\n\n\`\`\`\n${code}\n\`\`\`\n\n` : "");
-		return token;
+		return `\uE000${codeBlocks.length - 1}\uE001`;
 	});
 
-	// Inline code
+	// Inline code (still escaped; decoded by the final pass)
 	chunk = chunk.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, inner) => {
-		const code = stripTags(inner).replace(/`/g, "'");
+		const code = stripTagsKeepEntities(inner).replace(/`/g, "'");
 		return code ? `\`${code}\`` : "";
 	});
 
-	// Links
+	// Links: the href is decoded once to resolve it, then re-escaped so the final decode restores it exactly.
 	chunk = chunk.replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, inner) => {
-		const label = stripTags(inner);
+		const label = stripTagsKeepEntities(inner);
 		if (!label) return "";
 		const abs = resolveHref(href, url);
-		if (!abs || label === abs) return label;
-		return `[${label}](${abs})`;
+		if (!abs || decodeHtmlEntities(label) === abs) return label;
+		return `[${label}](${escapeForFinalDecode(abs)})`;
 	});
 
 	// Headings
 	chunk = chunk.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, inner) => {
-		const text = stripTags(inner);
+		const text = stripTagsKeepEntities(inner);
 		return text ? `\n\n${"#".repeat(Number(level))} ${text}\n\n` : "\n\n";
 	});
 
 	// Lists, paragraphs, blockquotes, line breaks, table cells
 	chunk = chunk
 		.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_, inner) => {
-			const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+			const text = stripTagsKeepEntities(inner);
 			return text ? `\n- ${text}` : "";
 		})
 		.replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi, (_, inner) => {
-			const text = stripTags(inner);
+			const text = stripTagsKeepEntities(inner);
 			return text ? `\n\n> ${text}\n\n` : "";
 		})
 		.replace(/<br\s*\/?>/gi, "\n")
@@ -415,9 +435,8 @@ export function htmlToMarkdown(html, url) {
 		.replace(/\n{3,}/g, "\n\n")
 		.trim();
 
-	for (let i = 0; i < codeBlocks.length; i++) {
-		text = text.replace(`@@CODEBLOCK_${i}@@`, codeBlocks[i]);
-	}
+	// Function replacement: code may contain `$&`, `$'`, `$$`, which a string replacement would expand.
+	text = text.replace(/\uE000(\d+)\uE001/g, (_, i) => codeBlocks[Number(i)] ?? "");
 
 	return {
 		title,

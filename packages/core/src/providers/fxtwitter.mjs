@@ -1,4 +1,4 @@
-import { assertHttpUrl, fetchText } from "../http.mjs";
+import { assertHttpUrl, fetchText, safeIsoFromTimestamp } from "../http.mjs";
 
 const X_HOSTS = new Set([
 	"x.com",
@@ -180,7 +180,8 @@ export function parseFxTwitterResponse(parsed, fallbackUrl) {
 	const title = preview ? `${handle}: ${preview}` : `${handle} status ${tweet.id || ""}`.trim();
 	const content = formatTweetBody(tweet);
 	if (!content) throw new Error("empty tweet content");
-	const created = tweet.created_timestamp ? new Date(Number(tweet.created_timestamp) * 1000).toISOString() : "";
+	// safeIsoFromTimestamp: a malformed timestamp yields "" instead of a RangeError from toISOString().
+	const created = tweet.created_timestamp ? safeIsoFromTimestamp(tweet.created_timestamp) : "";
 	const publishedAt = (created || xSnowflakeTime(tweet.id || parseXStatusUrl(fallbackUrl)?.id)).slice(0, 10);
 	return {
 		title,

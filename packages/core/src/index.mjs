@@ -8,7 +8,7 @@ import { canonicalCacheUrl, getPageStore, isCacheDisabledByEnv } from "./cache.m
 import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
 import { cleanSnippet, htmlToMarkdown, isBlockedOrThinContent, looksLikeChallengePage } from "./html.mjs";
 import { assertHttpUrl, fetchText, USER_AGENT } from "./http.mjs";
-import { describeCooldown, providerCooldown, recordProviderFailure, recordProviderSuccess } from "./health.mjs";
+import { describeCooldown, providerCooldown, recordProviderCut, recordProviderFailure, recordProviderSuccess } from "./health.mjs";
 import { applyRecencyCutoff, isShellText, mergeMultiHits, rankHits, runProvidersWithSoftQuorum, SEARCH_BUDGET } from "./merge.mjs";
 import { acceptLanguageFor, detectLocaleRedirect } from "./locale.mjs";
 import { extractByObjective } from "./objective.mjs";
@@ -216,6 +216,7 @@ export async function search(query, options = {}) {
 			const providerQuery = VERTICAL_PROVIDERS.has(name)
 				? buildKeywordQuery(parsedQuery, { skipHosts: name === "github" ? ["github.com"] : [], hostFallback: false })
 				: keywordQuery;
+			const startedAt = Date.now();
 			try {
 				const res = await SEARCH_RUNNERS[name](providerQuery, {
 					config,
@@ -230,8 +231,21 @@ export async function search(query, options = {}) {
 				recordProviderSuccess(name);
 				return res;
 			} catch (err) {
-				// Our own cuts (soft-timeout, hedge loser, caller abort) say nothing about provider health.
-				if (!signal.aborted && !poolSignal?.aborted) recordProviderFailure(name, err);
+				if (options.signal?.aborted) {
+					// Caller cancelled the whole search: never penalize providers.
+				} else if (!signal.aborted && !extraSignal?.aborted) {
+					recordProviderFailure(name, err);
+				} else {
+					const localKind = signal.aborted ? signal.reason?.abortKind : null;
+					const extraKind = extraSignal?.aborted ? extraSignal.reason?.abortKind : null;
+					if (localKind === "hard-timeout" || localKind === "timeout") {
+						recordProviderFailure(name, new Error(localKind));
+					} else if (localKind === "soft-timeout") {
+						recordProviderCut(name);
+					} else if (extraKind === "hedge-cut" && Date.now() - startedAt >= budget.softTotalMs) {
+						recordProviderCut(name);
+					}
+				}
 				throw err;
 			}
 		};
@@ -274,13 +288,17 @@ export async function search(query, options = {}) {
 		let general = null;
 		const startGeneral = () => (general ??= runCancellablePool(activeProviders, gCtrl));
 		let hedgeTimer = null;
-		const early = await Promise.race([
-			vertical.then((res) => ({ kind: "vertical", res })),
-			new Promise((resolve) => {
-				hedgeTimer = setTimeout(() => resolve({ kind: "hedge" }), verticalHedgeMs);
-			}),
-		]);
-		clearTimeout(hedgeTimer);
+		let early;
+		try {
+			early = await Promise.race([
+				vertical.then((res) => ({ kind: "vertical", res })),
+				new Promise((resolve) => {
+					hedgeTimer = setTimeout(() => resolve({ kind: "hedge" }), verticalHedgeMs);
+				}),
+			]);
+		} finally {
+			clearTimeout(hedgeTimer);
+		}
 		const fellBack = (vRes) => (vRes.errors.length ? [...vRes.errors] : [`${vName}: 0 hits, fell back to general pool`]);
 		if (early.kind === "vertical") {
 			if (hasHits(early.res)) {
@@ -298,7 +316,7 @@ export async function search(query, options = {}) {
 				general.then((res) => ({ kind: "general", res })),
 			]);
 			if (first.kind === "vertical" && hasHits(first.res)) {
-				gCtrl.abort(new Error("hedge settled"));
+				gCtrl.abort(Object.assign(new Error("hedge settled"), { abortKind: "hedge-cut" }));
 				await general;
 				fulfilled = first.res.fulfilled;
 				errors = first.res.errors;
@@ -307,7 +325,7 @@ export async function search(query, options = {}) {
 				fulfilled = gRes.fulfilled;
 				errors = [...fellBack(first.res), ...gRes.errors];
 			} else if (hasHits(first.res)) {
-				vCtrl.abort(new Error("hedge settled"));
+				vCtrl.abort(Object.assign(new Error("hedge settled"), { abortKind: "hedge-cut" }));
 				await vertical;
 				fulfilled = first.res.fulfilled;
 				errors = [`${vName}: slower than the general pool, not used`, ...first.res.errors];
@@ -351,13 +369,13 @@ export async function search(query, options = {}) {
 		pathFilters: parsedQuery.pathFilters,
 		query: parsedQuery.rawQuery,
 	};
-	const ranked = cleanedFulfilled.length === 1 && singleDomainScoped
-		? rankHits(cleanedFulfilled[0].hits, rank)
-		: mergeMultiHits(cleanedFulfilled, Number.POSITIVE_INFINITY, {
-			maxPerHost,
-			rank,
-			preferChinese: CJK_RE.test(parsedQuery.rawQuery),
-		});
+	// Always route through mergeMultiHits so mirror folding (Discourse ?tl= / floor links), title-fingerprint dedup,
+	// http->https upgrades, and post-rank host capping apply identically even when only 1 source survives.
+	const ranked = mergeMultiHits(cleanedFulfilled, Number.POSITIVE_INFINITY, {
+		maxPerHost,
+		rank,
+		preferChinese: CJK_RE.test(parsedQuery.rawQuery),
+	});
 	const hits = applyRecencyCutoff(ranked, recency, num)
 		.slice(0, num)
 		// A loading / bot-check placeholder carries no information; the ranker already pushed such hits down.
@@ -688,7 +706,7 @@ export async function fetchPage(url, options = {}) {
 		try {
 			const held = cachedEntry.value.content.length;
 			const want = fetchCapFor(Math.max((cachedEntry.value.upstreamTotalChars || 0) + 100, offset + maxChars + 1000, held * 2));
-			const expanded = toDocument(await fetchKeenable(href, { config, maxChars: want, signal }));
+			const expanded = toDocument(await runFetchStep("keenable", href, { config, fetchCap: want, signal }));
 			if (expanded.content.length > held) {
 				remember(expanded);
 				cachedEntry = null;
@@ -874,6 +892,7 @@ export {
 export { formatPageFooter, sliceContent } from "./content.mjs";
 export { clampText } from "./http.mjs";
 export { extractByObjective } from "./objective.mjs";
+export { readJsonFile, updateJsonFile, writeJsonFileAtomic } from "./state-file.mjs";
 export {
 	AGENT_TOOLS,
 	FETCH_CONTENT_TOOL,

@@ -310,7 +310,10 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {} 
  */
 export async function runFetchContent(params = {}, { signal, onProgress, deps = {} } = {}) {
 	const doFetch = deps.fetchPage || fetchPage;
-	const urls = uniqueStrings(params.url, params.urls).slice(0, MAX_URLS);
+	const requested = uniqueStrings(params.url, params.urls);
+	const urls = requested.slice(0, MAX_URLS);
+	// Over the cap: fetch the first MAX_URLS and say which were skipped (an error would waste the whole call).
+	const skipped = requested.slice(MAX_URLS);
 	if (!urls.length) throw new ToolInputError("No URL provided. Pass `url` or `urls`.");
 	const offset = Math.max(0, Math.floor(Number(params.offset) || 0));
 	if (offset > 0 && urls.length > 1) throw new ToolInputError("`offset` works with a single `url`; page one URL at a time.");
@@ -357,7 +360,10 @@ export async function runFetchContent(params = {}, { signal, onProgress, deps = 
 	});
 	if (errors.length === urls.length) throw new ToolInputError(`fetch_content failed: ${errors.join(" | ")}`);
 
-	return { text: blocks.join("\n\n---\n\n"), details: { pages } };
+	const text = blocks.join("\n\n---\n\n");
+	if (!skipped.length) return { text, details: { pages } };
+	const note = `Note: fetched ${urls.length} of ${requested.length} URLs (max ${MAX_URLS} per call); skipped: ${skipped.join(", ")}`;
+	return { text: `${note}\n\n${text}`, details: { pages, skipped } };
 }
 
 export const AGENT_TOOLS = [

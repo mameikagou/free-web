@@ -17,10 +17,14 @@ export function assertHttpUrl(rawUrl) {
 }
 
 export function decodeResponseBuffer(buf, contentType = "") {
-	const headerCharset = String(contentType || "").match(/charset\s*=\s*["']?([a-zA-Z0-9._-]+)/i)?.[1];
+	const ct = String(contentType || "");
+	const headerCharset = ct.match(/charset\s*=\s*["']?([a-zA-Z0-9._-]+)/i)?.[1];
 	let charset = headerCharset ? headerCharset.trim().toLowerCase() : "";
 
-	if (!charset && buf.byteLength > 0) {
+	// Only sniff HTML <meta charset> for HTML/XML responses or when content-type is absent;
+	// JSON responses can contain raw HTML snippets that must never re-decode the whole payload as GBK.
+	const shouldSniffMeta = !ct.trim() || /\b(?:html|xml|xhtml)\b/i.test(ct);
+	if (!charset && shouldSniffMeta && buf.byteLength > 0) {
 		const headAscii = buf.subarray(0, Math.min(buf.byteLength, 4096)).toString("latin1");
 		const metaCharset =
 			headAscii.match(/<meta[^>]+charset\s*=\s*["']?\s*([a-zA-Z0-9._-]+)/i)?.[1] ||
@@ -157,15 +161,50 @@ export function recencyToIsoDate(recency) {
 	return new Date(Date.now() - days * 86400 * 1000).toISOString().slice(0, 10);
 }
 
+/** True when `(y, m, d)` is a real calendar date (rejects e.g. 2026-13-45 or 2026-02-31). */
+export function isValidYmd(y, m, d) {
+	if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+	if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+	const dt = new Date(Date.UTC(y, m - 1, d));
+	return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+}
+
+/**
+ * Convert a numeric Unix timestamp (seconds, ms, µs, or ns) to an ISO-8601 UTC string,
+ * or "" if out of range / invalid. Never throws RangeError.
+ */
+export function safeIsoFromTimestamp(raw) {
+	const n = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+(?:\.\d+)?$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+	if (!Number.isFinite(n) || n <= 0) return "";
+	let ms;
+	if (n < 1e11) ms = n * 1000; // seconds
+	else if (n < 1e14) ms = n; // milliseconds
+	else if (n < 1e17) ms = n / 1000; // microseconds
+	else if (n < 1e20) ms = n / 1e6; // nanoseconds
+	else return "";
+	if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return "";
+	const dt = new Date(ms);
+	if (Number.isNaN(dt.getTime())) return "";
+	const yr = dt.getUTCFullYear();
+	if (yr < 1970 || yr > 2100) return "";
+	return dt.toISOString();
+}
+
 export function normalizeDateTag(raw) {
 	if (!raw) return "";
-	if (typeof raw === "number" && Number.isFinite(raw)) {
-		const ms = raw > 1e12 ? raw : raw * 1000;
-		return new Date(ms).toISOString().slice(0, 10);
+	if (typeof raw === "number") {
+		const iso = safeIsoFromTimestamp(raw);
+		return iso ? iso.slice(0, 10) : "";
 	}
 	const s = String(raw).trim();
-	const m = s.match(/(\d{4}-\d{2}-\d{2})/);
-	return m ? m[1] : "";
+	const m = s.match(/(\d{4})-(\d{2})-(\d{2})/);
+	if (m) {
+		const y = Number(m[1]);
+		const mo = Number(m[2]);
+		const d = Number(m[3]);
+		return isValidYmd(y, mo, d) ? `${m[1]}-${m[2]}-${m[3]}` : "";
+	}
+	return "";
 }
 
 /**
@@ -175,15 +214,20 @@ export function normalizeDateTag(raw) {
  */
 export function normalizeTimestamp(raw) {
 	if (!raw) return "";
-	if (typeof raw === "number" && Number.isFinite(raw)) {
-		const ms = raw > 1e12 ? raw : raw * 1000;
-		return new Date(ms).toISOString();
+	if (typeof raw === "number") {
+		return safeIsoFromTimestamp(raw);
 	}
 	const s = String(raw).trim();
-	if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+	if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return normalizeDateTag(s);
 	if (/\d{1,2}:\d{2}/.test(s)) {
+		const ymd = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+		if (ymd && !isValidYmd(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]))) return "";
 		const ms = Date.parse(s);
-		if (Number.isFinite(ms)) return new Date(ms).toISOString();
+		if (Number.isFinite(ms) && Math.abs(ms) <= 8.64e15) {
+			const dt = new Date(ms);
+			const yr = dt.getUTCFullYear();
+			if (!Number.isNaN(dt.getTime()) && yr >= 1970 && yr <= 2100) return dt.toISOString();
+		}
 	}
 	return normalizeDateTag(s);
 }
