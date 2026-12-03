@@ -121,15 +121,49 @@ function attrValue(attrs, name) {
 	return m ? (m[1] ?? m[2] ?? m[3] ?? "") : null;
 }
 
-function isNoiseElement(tag, attrs) {
-	if (tag === "dialog" || tag === "nav") return true;
-	if (/\shidden(?:[\s=/>]|$)/i.test(attrs)) return true;
-	if (String(attrValue(attrs, "aria-hidden")).toLowerCase() === "true") return true;
+// Navigation-ish class/id tokens. Unlike NOISE_TOKEN_RE these are only removed when the element is clearly a link
+// list (see isLinkDense), at any size: "footer", "menu" or "portlet" alone is not proof of chrome.
+const NAV_TOKEN_RE =
+	/^(?:nav|navbar|navigation|menu|menubar|mega-menu|site-nav|site-header|site-footer|global-nav|global-header|global-footer|top-nav|topbar|top-bar|footer|header-nav|catlinks|navbox|portlet|mw-portlet|interlanguage|langlinks|lang-list|language-list|languages|language-selector|locale-switcher)(?:[-_][\w-]*)?$/i;
+const STRONG_NAV_ROLES = new Set(["navigation", "banner", "contentinfo"]);
+const LINK_DENSE_MIN_LINKS = 8;
+const LINK_DENSE_RATIO = 0.6;
+
+/**
+ * "chrome": page furniture, removed when it holds <= NOISE_MAX_TEXT chars of text;
+ * "nav": <nav> / navigation landmarks, removed when small OR link-dense at any size;
+ * "navToken": nav-like class/id, removed only when link-dense.
+ */
+function noiseKind(tag, attrs) {
+	if (tag === "dialog") return "chrome";
+	if (tag === "nav") return "nav";
+	if (/\shidden(?:[\s=/>]|$)/i.test(attrs)) return "chrome";
+	if (String(attrValue(attrs, "aria-hidden")).toLowerCase() === "true") return "chrome";
 	const role = String(attrValue(attrs, "role") || "").toLowerCase();
-	if (NOISE_ROLES.has(role)) return true;
+	if (STRONG_NAV_ROLES.has(role)) return "nav";
+	if (NOISE_ROLES.has(role)) return "chrome";
 	const cls = `${attrValue(attrs, "class") || ""} ${attrValue(attrs, "id") || ""}`;
-	if (tag === "aside") return !ASIDE_KEEP_RE.test(cls);
-	return cls.split(/\s+/).some((t) => t && NOISE_TOKEN_RE.test(t));
+	if (tag === "aside") return ASIDE_KEEP_RE.test(cls) ? "" : "chrome";
+	const tokens = cls.split(/\s+/).filter(Boolean);
+	if (tokens.some((t) => NOISE_TOKEN_RE.test(t))) return "chrome";
+	if (tokens.some((t) => NAV_TOKEN_RE.test(t))) return "navToken";
+	return "";
+}
+
+/** Text length, link-text length and link count of an HTML fragment. */
+function linkStats(fragment) {
+	const text = stripTags(fragment).length;
+	let linkText = 0;
+	let links = 0;
+	for (const m of String(fragment).matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)) {
+		links += 1;
+		linkText += stripTags(m[1]).length;
+	}
+	return { text, linkText, links };
+}
+
+function isLinkDense(stats) {
+	return stats.links >= LINK_DENSE_MIN_LINKS && stats.text > 0 && stats.linkText / stats.text >= LINK_DENSE_RATIO;
 }
 
 /** End index (exclusive) of the element whose start tag ends at `from`, or -1 when unbalanced. */
@@ -147,52 +181,180 @@ function findElementEnd(html, tag, from) {
 }
 
 /**
- * Remove page chrome (nav, dialogs, hidden/aria-hidden blocks, cookie/share/breadcrumb/TOC/newsletter shells,
- * non-admonition asides). Elements with more than NOISE_MAX_TEXT chars of text are kept.
+ * Remove page chrome: dialogs, hidden/aria-hidden blocks, cookie/share/breadcrumb/TOC/newsletter shells and
+ * non-admonition asides (each only up to NOISE_MAX_TEXT chars of text), plus navigation: <nav> and navigation
+ * landmarks when small or link-dense, nav-like class/id blocks only when link-dense (>= 8 links, >= 60% link text).
+ * Pass { linkDenseNav: false } for the conservative v0.4.0 behavior (no size-unbounded removals).
  */
-export function stripNoiseElements(html) {
+export function stripNoiseElements(html, { linkDenseNav = true } = {}) {
 	let out = String(html || "");
 	const startRe = /<([a-z][a-z0-9-]*)(\s[^>]*)?>/gi;
 	let m;
 	while ((m = startRe.exec(out)) !== null) {
 		const tag = m[1].toLowerCase();
 		const attrs = m[2] || "";
-		if (VOID_TAGS.has(tag) || m[0].endsWith("/>") || !isNoiseElement(tag, attrs)) continue;
+		if (VOID_TAGS.has(tag) || m[0].endsWith("/>")) continue;
+		const kind = noiseKind(tag, attrs);
+		if (!kind || (kind === "navToken" && !linkDenseNav)) continue;
 		const end = findElementEnd(out, tag, m.index + m[0].length);
 		if (end === -1) continue;
-		if (stripTags(out.slice(m.index, end)).length > NOISE_MAX_TEXT) continue;
+		const fragment = out.slice(m.index, end);
+		let remove;
+		if (kind === "navToken") remove = isLinkDense(linkStats(fragment));
+		else {
+			const textLen = stripTags(fragment).length;
+			remove = textLen <= NOISE_MAX_TEXT || (kind === "nav" && linkDenseNav && isLinkDense(linkStats(fragment)));
+		}
+		if (!remove) continue;
 		out = `${out.slice(0, m.index)} ${out.slice(end)}`;
 		startRe.lastIndex = m.index;
 	}
 	return out;
 }
 
-function pickPrimaryContainer(html) {
+// ---------------------------------------------------------------------------
+// Primary container selection
+// ---------------------------------------------------------------------------
+
+const SCORE_CONTAINERS = new Set(["div", "section", "article", "main", "td", "body"]);
+/** Non-link text runs at least this long count as prose; shorter ones are labels, buttons, menu items. */
+const PROSE_RUN_MIN = 20;
+
+/**
+ * Text-density container pick for pages without a usable <article>/<main> (portal news pages, forums, CMS
+ * templates). One pass over the tags: every container accumulates prose (non-link text runs >= 20 chars) and total
+ * text; score = 2 * prose - total, so link lists and menus cost score and the tightest prose-holding block wins.
+ * Returns null when no block holds at least 40% of the page's prose (content spread out: keep the whole page).
+ */
+function pickByTextDensity(html) {
+	const tagRe = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>/g;
+	const root = { tag: "#root", innerStart: 0, innerEnd: html.length, prose: 0, text: 0 };
+	const stack = [root];
+	const nodes = [];
+	let inLink = 0;
+	let last = 0;
+	const addText = (from, to) => {
+		if (to <= from) return;
+		const len = decodeHtmlEntities(html.slice(from, to)).replace(/\s+/g, " ").trim().length;
+		if (!len) return;
+		const node = stack[stack.length - 1];
+		node.text += len;
+		if (!inLink && len >= PROSE_RUN_MIN) node.prose += len;
+	};
+	let m;
+	while ((m = tagRe.exec(html)) !== null) {
+		addText(last, m.index);
+		last = m.index + m[0].length;
+		const close = m[1] === "/";
+		const tag = m[2].toLowerCase();
+		if (tag === "a") {
+			inLink = close ? Math.max(0, inLink - 1) : inLink + 1;
+			continue;
+		}
+		if (!SCORE_CONTAINERS.has(tag) || (!close && m[0].endsWith("/>"))) continue;
+		if (!close) {
+			stack.push({ tag, innerStart: last, innerEnd: -1, prose: 0, text: 0 });
+			continue;
+		}
+		let i = stack.length - 1;
+		while (i > 0 && stack[i].tag !== tag) i -= 1;
+		if (i === 0) continue; // stray close tag
+		while (stack.length > i) {
+			const node = stack.pop();
+			node.innerEnd = m.index;
+			const parent = stack[stack.length - 1];
+			parent.prose += node.prose;
+			parent.text += node.text;
+			nodes.push(node);
+			inLink = 0;
+		}
+	}
+	addText(last, html.length);
+	while (stack.length > 1) {
+		const node = stack.pop();
+		node.innerEnd = html.length;
+		stack[stack.length - 1].prose += node.prose;
+		stack[stack.length - 1].text += node.text;
+		nodes.push(node);
+	}
+	if (root.prose < 200) return null;
+	let best = null;
+	for (const node of nodes) {
+		if (node.prose < 0.4 * root.prose || node.text < 200) continue;
+		const score = 2 * node.prose - node.text;
+		if (!best || score > best.score) best = { node, score };
+	}
+	if (!best || best.node.tag === "body") return null;
+	return html.slice(best.node.innerStart, best.node.innerEnd);
+}
+
+/** Remove whole <link>/<meta> tags, quote-aware: `media="(width >= 40rem)"` must not end the tag early. */
+function dropHeadOnlyTags(html) {
+	return html.replace(/<(?:link|meta)\b(?:"[^"]*"|'[^']*'|[^'">])*>/gi, " ");
+}
+
+/**
+ * Pages rendered by a JS app often ship their crawler view inside <noscript> (Discourse forums do).
+ * When everything outside <noscript> is nearly empty and <noscript> holds real text, unwrap it.
+ */
+function unwrapNoscriptIfOnlyContent(body) {
+	if (!/<noscript\b/i.test(body)) return body;
+	const outside = stripTags(
+		body.replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/gi, " "),
+	).length;
+	if (outside >= 400) return body;
+	let inside = 0;
+	for (const m of body.matchAll(/<noscript\b[^>]*>([\s\S]*?)<\/noscript>/gi)) inside += stripTags(m[1]).length;
+	return inside >= 400 && inside > outside * 2 ? body.replace(/<\/?noscript\b[^>]*>/gi, " ") : body;
+}
+
+function preparedBody(html) {
 	const bodyMatch = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
-	const body = bodyMatch ? bodyMatch[1] : html;
+	const body = unwrapNoscriptIfOnlyContent(dropHeadOnlyTags(bodyMatch ? bodyMatch[1] : html));
+	return body
+		.replace(/<!--[\s\S]*?-->/g, "")
+		.replace(/<(script|style|noscript|svg|template|iframe|canvas|form)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+}
 
-	// Strip non-content boilerplate tags before checking container sizes.
-	const cleaned = stripNoiseElements(
-		body
-			.replace(/<!--[\s\S]*?-->/g, "")
-			.replace(/<(script|style|noscript|svg|template|iframe|canvas|form)\b[^>]*>[\s\S]*?<\/\1>/gi, ""),
-	);
-
+function largestArticleOrMain(cleaned) {
 	const candidates = [];
 	for (const tag of ["article", "main"]) {
 		for (const inner of extractBalancedTagBlocks(cleaned, tag)) {
 			const textLen = stripTags(inner).length;
-			if (textLen >= 200) {
-				candidates.push({ html: inner, textLen });
-			}
+			if (textLen >= 200) candidates.push({ html: inner, textLen });
 		}
 	}
-	if (candidates.length > 0) {
-		candidates.sort((a, b) => b.textLen - a.textLen);
-		return candidates[0].html;
-	}
+	candidates.sort((a, b) => b.textLen - a.textLen);
+	return candidates[0]?.html ?? null;
+}
 
-	return cleaned.replace(/<(nav|footer|header|aside)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+function stripLooseChrome(html) {
+	return html.replace(/<(nav|footer|header|aside)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+}
+
+/** The v0.4.0 selection, kept as the safety-net baseline. */
+function pickPrimaryContainerConservative(body) {
+	const cleaned = stripNoiseElements(body, { linkDenseNav: false });
+	return largestArticleOrMain(cleaned) ?? stripLooseChrome(cleaned);
+}
+
+/** Below this share of the conservative result (and under SAFETY_MIN_CHARS) the new denoise is assumed wrong. */
+const SAFETY_RATIO = 0.25;
+const SAFETY_MIN_CHARS = 600;
+
+function pickPrimaryContainer(html) {
+	const body = preparedBody(html);
+	const cleaned = stripNoiseElements(body);
+	let picked = largestArticleOrMain(cleaned);
+	// A link-dense <main>/<article> (a portal page wrapping everything) is no better than no container at all.
+	if (picked && linkStats(picked).linkText / Math.max(1, stripTags(picked).length) > 0.5) picked = null;
+	if (!picked) picked = pickByTextDensity(cleaned) ?? stripLooseChrome(cleaned);
+
+	const baseline = pickPrimaryContainerConservative(body);
+	const pickedLen = stripTags(picked).length;
+	const baselineLen = stripTags(baseline).length;
+	if (pickedLen < SAFETY_RATIO * baselineLen && pickedLen < SAFETY_MIN_CHARS) return baseline;
+	return picked;
 }
 
 export function htmlToMarkdown(html, url) {
@@ -263,10 +425,32 @@ export function htmlToMarkdown(html, url) {
 	};
 }
 
+const CHALLENGE_TITLE_RE =
+	/^\s*(?:(?:just a moment|attention required|access denied|verify you are human|checking your browser|one more step|ddos-guard)\b|安全验证|访问受限|人机验证|请稍候)/i;
+const CHALLENGE_BODY_RE =
+	/performing security verification|cloudflare ray id|verifying you are human|checking if the site connection is secure|checking your browser before accessing|enable javascript and cookies to continue|please enable javascript and cookies|cdn-cgi\/challenge-platform|_cf_chl_opt|cf-browser-verification|ddos protection by|ddos-guard|请完成安全验证|拖动滑块|向右滑动|环境异常|访问过于频繁|当前访问疑似黑客攻击/i;
+
+/**
+ * Bot-check / challenge page (Cloudflare, DDoS-Guard, slider captchas), judged only by challenge markers:
+ * a short legitimate page is NOT a challenge. Challenge pages are short, so long documents that merely quote
+ * one of these phrases (an article about Cloudflare) are never flagged.
+ */
+export function looksLikeChallengePage(title, content) {
+	const raw = String(content || "").slice(0, 200_000);
+	const visible = raw
+		.replace(/<(script|style|noscript)\b[\s\S]*?<\/\1>/gi, " ")
+		.replace(/<[^>]+>/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (CHALLENGE_TITLE_RE.test(String(title || "")) && visible.length < 1500) return true;
+	return visible.length < 2500 && CHALLENGE_BODY_RE.test(raw);
+}
+
 export function isBlockedOrThinContent(title, content) {
 	const t = String(title || "").toLowerCase();
 	const c = String(content || "").trim();
 	if (c.length < 120) return true;
+	if (looksLikeChallengePage(title, content)) return true;
 	if (
 		/just a moment|attention required|access denied|verify you are human|checking your browser|enable javascript|安全验证|访问受限|人机验证/i.test(t) &&
 		c.length < 1500

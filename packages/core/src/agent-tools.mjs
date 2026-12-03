@@ -193,6 +193,7 @@ export function formatDateTag(h, now = Date.now()) {
 		const crawled = formatCrawledTag(h.crawledAt, now);
 		if (crawled) parts.push(crawled);
 	}
+	if (h?.recencyBackfilled) parts.push("older than requested window");
 	return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
@@ -200,6 +201,8 @@ export function formatSearchResultForTool(res) {
 	const lines = [`## Search (${res.providers.join("+")}): ${res.query}`];
 	if (res.excludeDomains?.length) lines.push(`_Excluded: ${res.excludeDomains.join(", ")}_`);
 	if (res.errors?.length) lines.push(`_Partial fallback: ${res.errors.join(" | ")}_`);
+	if (res.skipped?.length) lines.push(`_Skipped: ${res.skipped.join("; ")}_`);
+	for (const n of res.notes || []) lines.push(`_Note: ${n}_`);
 	lines.push("");
 	if (!res.hits.length) {
 		lines.push("(no results)");

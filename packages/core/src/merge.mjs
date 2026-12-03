@@ -73,8 +73,10 @@ const STALE_TIER = 10;
  *        + 1 if the host is demoted (built-in list + rank.demoteHosts; skipped when the user targeted that host)
  *        - 1 if the host is in rank.preferHosts
  *        - 1 if the URL sits under a `site:host/path` prefix the user asked for (pathFilters)
- * Non-stale tiers span -2..2 and stale ones STALE_TIER-2..STALE_TIER+1, so preferHosts / path matches reorder
- * hits within the fresh group and within the stale group but can never lift a stale hit above a fresh one.
+ *        + 2 for machine-oriented `llms.txt` / `llms-full.txt` dumps (unless the query mentions llms or targets the host)
+ *        + 2 if the title is a loading / bot-check shell ("Just a moment..."), else + 1 if only the snippet is
+ * Non-stale tiers span -2..5 and stale ones start at STALE_TIER-2, so no bonus or penalty can move a hit across the
+ * fresh/stale boundary: preferHosts / path matches reorder hits within each group only.
  * @param {Array} hits
  * @param {{ recency?: string, demoteHosts?: string[], preferHosts?: string[], domains?: string[], useDefaultDemotions?: boolean, pathFilters?: Array<{host: string, pathPrefix: string}>, now?: number }} opts
  */
@@ -83,16 +85,27 @@ export function rankHits(hits, opts = {}) {
 	const prefer = opts.preferHosts || [];
 	const pathFilters = opts.pathFilters || [];
 	const targeted = (opts.domains || []).map((d) => String(d).toLowerCase().replace(/^www\./, ""));
+	const isTargeted = (host) => targeted.some((t) => host === t || host.endsWith(`.${t}`));
 	const demote = [...(opts.useDefaultDemotions === false ? [] : DEFAULT_DEMOTE_HOSTS), ...(opts.demoteHosts || [])].filter(
 		(d) => !hostMatches(d, prefer) && !targeted.some((t) => t === d || t.endsWith(`.${d}`) || d.endsWith(`.${t}`)),
 	);
-	if (!cutoff && !demote.length && !prefer.length && !pathFilters.length) return hits;
+	const wantsLlmsTxt = /llms/i.test(String(opts.query || ""));
+	const qualityPenalty = (h) => {
+		let p = 0;
+		if (!wantsLlmsTxt && isLlmsTxtUrl(h.url) && !isTargeted(hostOf(h.url))) p += 2;
+		if (isShellText(h.title)) p += 2;
+		else if (isShellText(h.snippet)) p += 1;
+		return p;
+	};
+	const anyPenalty = hits.some((h) => qualityPenalty(h) > 0);
+	if (!cutoff && !demote.length && !prefer.length && !pathFilters.length && !anyPenalty) return hits;
 	const tiered = hits.map((h, i) => {
 		const host = hostOf(h.url);
 		const bucket = recencyBucket(h, cutoff);
 		const tier =
 			(bucket === 2 ? STALE_TIER : bucket) +
-			(hostMatches(host, demote) ? 1 : 0) -
+			(hostMatches(host, demote) ? 1 : 0) +
+			qualityPenalty(h) -
 			(hostMatches(host, prefer) ? 1 : 0) -
 			(pathFilters.some((f) => urlMatchesPathFilter(h.url, f)) ? 1 : 0);
 		return { h, i, tier };
@@ -115,32 +128,123 @@ const RECENCY_SPAN_DAYS = { day: 1, week: 7, month: 30, year: 365 };
 export function applyRecencyCutoff(hits, recency, limit, now = Date.now()) {
 	const cutoff = rankCutoffIso(recency, now);
 	if (!cutoff || !hits?.length) return hits;
-	const fresh = hits.filter((h) => recencyBucket(h, cutoff) !== 2);
-	if (!fresh.length) return hits;
+	const isStale = (h) => recencyBucket(h, cutoff) === 2;
+	const mark = (h) => (isStale(h) ? { ...h, recencyBackfilled: true } : h);
+	const fresh = hits.filter((h) => !isStale(h));
+	if (!fresh.length) return hits.map(mark);
 	const enough = Math.min(Math.max(1, Number(limit) || 1), 3);
 	if (fresh.length >= enough) return fresh;
 	const spanDays = Math.max(RECENCY_SPAN_DAYS[recency] || 7, 7);
 	const floor = new Date(Date.parse(`${cutoff}T00:00:00Z`) - spanDays * DAY_MS).toISOString().slice(0, 10);
-	return hits.filter((h) => recencyBucket(h, cutoff) !== 2 || hitDate(h) >= floor);
+	return hits.filter((h) => !isStale(h) || hitDate(h) >= floor).map(mark);
 }
 
+/** `…/llms.txt` and `…/llms-full.txt`: whole-site dumps written for crawlers, rarely the page a reader wants. */
+export function isLlmsTxtUrl(rawUrl) {
+	try {
+		return /\/llms(?:-full|-small|-ctx)?\.txt$/i.test(new URL(String(rawUrl || "")).pathname);
+	} catch {
+		return false;
+	}
+}
+
+const SHELL_TEXTS = new Set([
+	"loading",
+	"loading please wait",
+	"please wait",
+	"just a moment",
+	"one moment please",
+	"redirecting",
+	"attention required cloudflare",
+	"checking your browser before accessing",
+	"checking if the site connection is secure",
+	"verifying you are human this may take a few seconds",
+	"you need to enable javascript to run this app",
+	"please enable javascript to continue",
+	"please enable javascript and cookies to continue",
+	"enable javascript and cookies to continue",
+	"javascript is required",
+	"this site requires javascript",
+	"请稍候",
+	"加载中",
+	"正在加载",
+	"正在加载 请稍候",
+	"页面加载中",
+]);
+
+const REPEATED_SHELL_RE =
+	/^(?:loading|please wait|just a moment|加载中|正在加载|请稍候)(?:\s+(?:loading|please wait|just a moment|加载中|正在加载|请稍候))*$/;
+
+/**
+ * True when the whole text is a loading / bot-check / "enable JavaScript" placeholder (what CSR apps and challenge
+ * pages show crawlers). Exact phrase match (or repeated loading tokens) after folding punctuation, so a real title
+ * such as "Enable JavaScript in Chrome" is never treated as a shell.
+ */
+export function isShellText(text) {
+	const raw = String(text || "").trim();
+	if (!raw || raw.length > 600) return false;
+	const norm = raw
+		.toLowerCase()
+		.replace(/[’']/g, "'")
+		.replace(/[^\p{L}\p{N}']+/gu, " ")
+		.trim();
+	if (!norm) return false;
+	if (REPEATED_SHELL_RE.test(norm)) return true;
+	if (raw.length > 160) return false;
+	// Vue CLI's default noscript text names the app: "We're sorry but <app> doesn't work properly without JavaScript…"
+	return SHELL_TEXTS.has(norm) || /^we're sorry but .{1,60} doesn't work properly without javascript enabled( please enable it to continue)?$/.test(norm);
+}
+
+/**
+ * Default multi-source search budget. Kept inside an agent's ~10s synchronous window:
+ * - hardTimeoutMs: absolute cap for one pool;
+ * - quorum (>= 2 sources with hits): close at max(quorumAt + graceMs, start + softTotalMs);
+ * - only 1 source with hits: close at max(firstOkAt + graceMs, start + soloTotalMs);
+ * - nobody with hits: wait for every source to settle or for hardTimeoutMs.
+ */
+export const SEARCH_BUDGET = Object.freeze({
+	hardTimeoutMs: 9000,
+	softTotalMs: 4000,
+	graceMs: 1200,
+	soloTotalMs: 6500,
+	singleTimeoutMs: 12000,
+});
+
+/**
+ * Runs `runner(name, signal)` for every provider in parallel and resolves with
+ * `{ fulfilled, errors, timings }` following the SEARCH_BUDGET timeline. Losers are aborted.
+ * `timings[]`: `{ name, ms, status: "ok"|"empty"|"error"|"cut", hits }` (cut = we stopped waiting).
+ */
 export async function runProvidersWithSoftQuorum(providerNames, runner, options = {}) {
-	const singleTimeoutMs = options.singleTimeoutMs ?? 18000;
-	const hardTimeoutMs = options.hardTimeoutMs ?? 14000;
-	const softTotalMs = options.softTotalMs ?? 5500;
-	const softGraceMs = options.softGraceMs ?? 2500;
+	const singleTimeoutMs = options.singleTimeoutMs ?? SEARCH_BUDGET.singleTimeoutMs;
+	const hardTimeoutMs = options.hardTimeoutMs ?? SEARCH_BUDGET.hardTimeoutMs;
+	const softTotalMs = options.softTotalMs ?? SEARCH_BUDGET.softTotalMs;
+	const graceMs = options.softGraceMs ?? options.graceMs ?? SEARCH_BUDGET.graceMs;
+	const soloTotalMs = options.soloTotalMs ?? SEARCH_BUDGET.soloTotalMs;
 	const outer = options.signal;
 	outer?.throwIfAborted();
+	const tStart = Date.now();
 
 	if (providerNames.length === 1) {
+		const name = providerNames[0];
 		const ctrl = new AbortController();
 		const timer = setTimeout(() => ctrl.abort(new Error("timeout")), singleTimeoutMs);
 		try {
-			const val = await runner(providerNames[0], outer ? AbortSignal.any([ctrl.signal, outer]) : ctrl.signal);
-			return { fulfilled: [val], errors: [] };
+			const val = await runner(name, outer ? AbortSignal.any([ctrl.signal, outer]) : ctrl.signal);
+			const hits = val?.hits?.length || 0;
+			return {
+				fulfilled: [val],
+				errors: [],
+				timings: [{ name, ms: Date.now() - tStart, status: hits ? "ok" : "empty", hits }],
+			};
 		} catch (err) {
 			if (outer?.aborted) throw outer.reason ?? err;
-			return { fulfilled: [], errors: [`${providerNames[0]}: ${err?.message || err}`] };
+			const cut = ctrl.signal.aborted;
+			return {
+				fulfilled: [],
+				errors: [`${name}: ${cut ? "timeout" : err?.message || err}`],
+				timings: [{ name, ms: Date.now() - tStart, status: cut ? "cut" : "error", hits: 0 }],
+			};
 		} finally {
 			clearTimeout(timer);
 		}
@@ -148,13 +252,15 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 
 	const controllers = providerNames.map(() => new AbortController());
 	const results = new Array(providerNames.length).fill(null);
+	const timings = new Array(providerNames.length).fill(null);
 	let settledCount = 0;
 	let okCount = 0;
+	let firstOkAt = 0;
+	let quorumAt = 0;
 	let softTimer = null;
+	let softTarget = Number.POSITIVE_INFINITY;
 	let hardTimer = null;
-
 	const minQuorum = Math.min(2, providerNames.length);
-	const tStart = Date.now();
 	let onOuterAbort = null;
 
 	await new Promise((resolve) => {
@@ -164,9 +270,11 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 			finished = true;
 			if (softTimer) clearTimeout(softTimer);
 			if (hardTimer) clearTimeout(hardTimer);
+			const ms = Date.now() - tStart;
 			for (let i = 0; i < controllers.length; i++) {
 				if (!results[i]) {
 					results[i] = { status: "rejected", name: providerNames[i], reason: "soft-timeout" };
+					timings[i] = { name: providerNames[i], ms, status: "cut", hits: 0 };
 					controllers[i].abort(new Error("soft-timeout"));
 				}
 			}
@@ -177,37 +285,52 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 		onOuterAbort = finish;
 		outer?.addEventListener("abort", onOuterAbort, { once: true });
 
-		const maybeArmSoftDeadline = () => {
-			if (softTimer || okCount === 0) return;
-			const remaining = providerNames.length - settledCount;
-			// Arm once quorum is reached OR when surviving providers can no longer reach minQuorum
-			// (prevents 1 fast + 1 dead + 1 stalled source from waiting the full 14s hard timeout).
-			const quorumReached = okCount >= minQuorum;
-			const onlyOneSlowLeft = remaining <= 1 && okCount + remaining <= minQuorum;
-			if (!quorumReached && !onlyOneSlowLeft) return;
-			const elapsed = Date.now() - tStart;
-			const delay = Math.max(softGraceMs, softTotalMs - elapsed);
-			softTimer = setTimeout(finish, delay);
+		const rescheduleSoftDeadline = () => {
+			if (okCount === 0) return;
+			let target = Number.POSITIVE_INFINITY;
+			if (okCount >= minQuorum) target = Math.max(quorumAt + graceMs, tStart + softTotalMs);
+			if (okCount >= 1) target = Math.min(target, Math.max(firstOkAt + graceMs, tStart + soloTotalMs));
+			if (target >= softTarget) return;
+			softTarget = target;
+			if (softTimer) clearTimeout(softTimer);
+			softTimer = setTimeout(finish, Math.max(0, target - Date.now()));
+		};
+
+		const settle = (idx, record, timing) => {
+			if (results[idx]) return;
+			results[idx] = record;
+			timings[idx] = timing;
+			settledCount++;
+			if (settledCount === providerNames.length) finish();
+			else rescheduleSoftDeadline();
 		};
 
 		providerNames.forEach((name, idx) => {
-			runner(name, controllers[idx].signal)
+			Promise.resolve()
+				.then(() => runner(name, controllers[idx].signal))
 				.then((val) => {
-					if (!results[idx]) {
-						results[idx] = { status: "fulfilled", name, value: val };
-						if (val?.hits?.length) okCount++;
-						settledCount++;
-						if (settledCount === providerNames.length) finish();
-						else maybeArmSoftDeadline();
+					if (results[idx]) return;
+					const hits = val?.hits?.length || 0;
+					if (hits) {
+						okCount++;
+						const now = Date.now();
+						if (okCount === 1) firstOkAt = now;
+						if (okCount === minQuorum) quorumAt = now;
 					}
+					settle(idx, { status: "fulfilled", name, value: val }, {
+						name,
+						ms: Date.now() - tStart,
+						status: hits ? "ok" : "empty",
+						hits,
+					});
 				})
 				.catch((err) => {
-					if (!results[idx]) {
-						results[idx] = { status: "rejected", name, reason: err?.message || String(err) };
-						settledCount++;
-						if (settledCount === providerNames.length) finish();
-						else maybeArmSoftDeadline();
-					}
+					settle(idx, { status: "rejected", name, reason: err?.message || String(err) }, {
+						name,
+						ms: Date.now() - tStart,
+						status: "error",
+						hits: 0,
+					});
 				});
 		});
 	});
@@ -220,7 +343,7 @@ export async function runProvidersWithSoftQuorum(providerNames, runner, options 
 		if (r?.status === "fulfilled") fulfilled.push(r.value);
 		else if (r) errors.push(`${r.name}: ${r.reason}`);
 	}
-	return { fulfilled, errors };
+	return { fulfilled, errors, timings: timings.filter(Boolean) };
 }
 
 function getBaseHost(rawUrl) {
@@ -245,10 +368,15 @@ export function normalizeTitleFingerprint(title) {
 	const raw = String(title || "").trim();
 	if (!raw) return "";
 	// Strip trailing " - Site Name" / " | Site Name" / " — Site Name" suffixes before fingerprinting
-	const head = raw.replace(/\s+(?:[-–—|_·]\s+[^-–—|_·]{1,40})$/, "").trim() || raw;
-	const norm = head
-		.toLowerCase()
-		.replace(/[\p{P}\p{S}\s]+/gu, "");
+	// (up to two levels: "Topic - Category - Forum"), as long as a meaningful head remains.
+	const fold = (s) => s.toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, "");
+	let head = raw;
+	for (let i = 0; i < 2; i += 1) {
+		const next = head.replace(/\s+(?:[-–—|_·]\s+[^-–—|_·]{1,40})$/, "").trim();
+		if (!next || next === head || fold(next).length < 10) break;
+		head = next;
+	}
+	const norm = fold(head);
 	// Only fingerprint meaningful titles (>= 10 chars) so short generic labels don't collide
 	return norm.length >= 10 ? norm.slice(0, 64) : "";
 }
@@ -272,15 +400,65 @@ export function urlLocale(rawUrl) {
  * Built on normalizeUrlForDedup, whose own public behavior is unchanged.
  */
 export function normalizeLocaleMirrorKey(rawUrl) {
-	const key = normalizeUrlForDedup(rawUrl);
+	return mirrorInfo(rawUrl).key;
+}
+
+/** Query parameters that only pick a UI / translation language (`?tl=zh`, `?hl=en`). */
+const LOCALE_QUERY_PARAMS = ["hl", "tl", "lang", "locale", "language"];
+/** Discourse topic URLs: `/t/<slug>/<id>[/<post>]`, `/t/<id>[/<post>]`, optionally under one sub-folder. */
+const DISCOURSE_TOPIC_RE = /^((?:\/[^/]+)?)\/t\/([^/]+)(?:\/(\d+))?(?:\/(\d+))?\/?$/;
+
+/**
+ * Mirror folding for dedup:
+ *   - leading locale path segment (`/ja-JP/news/1` → `/news/1`);
+ *   - language-only query params (`?tl=zh-hans`);
+ *   - Discourse topic variants: slug / no slug / `/<post>` floor and the `?u=` share tag all fold to `/t/<id>`.
+ * `penalty` ranks variants of one key (lower = more canonical): floor link 4, slug-less 2, locale param 1.
+ */
+function mirrorInfo(rawUrl) {
 	const locale = urlLocale(rawUrl);
-	if (!locale) return key;
-	const slash = key.indexOf("/");
-	if (slash === -1) return key;
-	const host = key.slice(0, slash);
-	const rest = key.slice(slash + 1);
-	const firstEnd = rest.indexOf("/");
-	return firstEnd === -1 ? key : `${host}/${rest.slice(firstEnd + 1)}`;
+	let u;
+	try {
+		u = new URL(String(rawUrl || "").trim());
+	} catch {
+		return { key: normalizeUrlForDedup(rawUrl), locale, penalty: 0 };
+	}
+	let penalty = 0;
+	if (locale) u.pathname = `/${u.pathname.split("/").filter(Boolean).slice(1).join("/")}`;
+	for (const p of LOCALE_QUERY_PARAMS) {
+		if (u.searchParams.has(p)) {
+			u.searchParams.delete(p);
+			penalty = Math.max(penalty, 1);
+		}
+	}
+	const topic = u.pathname.match(DISCOURSE_TOPIC_RE);
+	if (topic) {
+		const [, prefix, first, second, third] = topic;
+		const firstIsId = /^\d+$/.test(first);
+		let id = "";
+		let floor = false;
+		let slugless = false;
+		if (!firstIsId && second) {
+			id = second;
+			floor = Boolean(third);
+		} else if (firstIsId && !third) {
+			id = first;
+			slugless = true;
+			floor = Boolean(second);
+		}
+		if (id) {
+			u.pathname = `${prefix}/t/${id}`;
+			u.searchParams.delete("u");
+			penalty += (floor ? 4 : 0) + (slugless ? 2 : 0);
+		}
+	}
+	return { key: normalizeUrlForDedup(u.toString()), locale, penalty };
+}
+
+/** Lower is better: which variant of one mirror key to show (canonical URL first, then the reader's language). */
+function mirrorScore(rawUrl, preferChinese) {
+	const info = mirrorInfo(rawUrl);
+	return info.penalty * 10 + localeScore(info.locale, preferChinese);
 }
 
 /** Lower is better: which language mirror to keep for the reader's query language. */
@@ -316,16 +494,17 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 				for (const s of h.sources || [sr.provider]) {
 					if (!existing.sources.includes(s)) existing.sources.push(s);
 				}
-				const score = localeScore(urlLocale(h.url), preferChinese);
+				const score = mirrorScore(h.url, preferChinese);
 				if (score < existing._localeScore) {
-					// A language mirror that suits the reader better: keep its URL/title/snippet together.
+					// A more canonical / better-language variant: keep its URL/title/snippet together.
 					existing.url = String(h.url || "").trim();
-					if (h.title) existing.title = String(h.title).trim();
-					if (h.snippet) existing.snippet = String(h.snippet).trim();
+					if (h.title && !isShellText(h.title)) existing.title = String(h.title).trim();
+					if (h.snippet && !isShellText(h.snippet)) existing.snippet = String(h.snippet).trim();
 					existing._localeScore = score;
-				} else if (score === existing._localeScore && (h.snippet || "").length > (existing.snippet || "").length) {
+				} else if (snippetWeight(h.snippet) > snippetWeight(existing.snippet) && (score === existing._localeScore || isShellText(existing.snippet))) {
 					existing.snippet = h.snippet;
 				}
+				if (isShellText(existing.title) && h.title && !isShellText(h.title)) existing.title = String(h.title).trim();
 				if (!existing.title && h.title) existing.title = h.title;
 				if (!existing.publishedAt && h.publishedAt) existing.publishedAt = h.publishedAt;
 				if (!existing.updatedAt && h.updatedAt) existing.updatedAt = h.updatedAt;
@@ -346,7 +525,7 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 					sources: [...(h.sources || [sr.provider])],
 					_rankSum: rank,
 					_bestRank: rank,
-					_localeScore: localeScore(urlLocale(h.url), preferChinese),
+					_localeScore: mirrorScore(h.url, preferChinese),
 				});
 				orders[sIdx].push(key);
 			}
@@ -423,6 +602,11 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 
 	const ordered = options.rank ? rankHits(picked, options.rank) : picked;
 	return ordered.slice(0, finalLimit).map(({ _rankSum, _bestRank, _localeScore, ...clean }) => dropEmptyDates(clean));
+}
+
+/** Snippet length for merge decisions; loading / bot-check placeholders count as empty. */
+function snippetWeight(snippet) {
+	return isShellText(snippet) ? 0 : String(snippet || "").length;
 }
 
 function dropEmptyDates(item) {

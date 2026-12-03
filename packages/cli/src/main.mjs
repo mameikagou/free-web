@@ -17,12 +17,35 @@ import {
 	updateNotice,
 } from "./update-check.mjs";
 
-const { clampText, fetchPage, formatDateTag, formatPageFooter, getConfigPath, getProviderStatuses, loadConfig, PROVIDER_CATALOG, search } =
-	core;
+const {
+	clampText,
+	fetchPage,
+	formatDateTag,
+	formatPageFooter,
+	getConfigPath,
+	getProviderStatuses,
+	loadConfig,
+	PROVIDER_CATALOG,
+	resolveProviderList,
+	search,
+} = core;
 
 const CLI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const CLI_VERSION = JSON.parse(fs.readFileSync(path.join(CLI_DIR, "package.json"), "utf8")).version;
-const NAME = "oh-my-search";
+const KNOWN_CLI_NAMES = new Set(["oh-my-search", "oms"]);
+
+/**
+ * Command name shown in help and hints: OMS_CLI_NAME (wrappers such as `web` set it) >
+ * the invoked bin name when it is one of ours (`oms` / `oh-my-search`) > "oh-my-search".
+ */
+export function resolveCliName(env = process.env, argv1 = process.argv[1]) {
+	const override = String(env.OMS_CLI_NAME || "").trim();
+	if (/^[A-Za-z0-9._-]{1,32}$/.test(override)) return override;
+	const base = path.basename(String(argv1 || "")).replace(/\.(?:mjs|cjs|js)$/, "");
+	return KNOWN_CLI_NAMES.has(base) ? base : "oh-my-search";
+}
+
+const NAME = resolveCliName();
 const HELP_FOOTER = `More: ${NAME} <command> --help · ${NAME} help config`;
 
 export function printMainHelp() {
@@ -52,13 +75,15 @@ function printSearchHelp() {
   -n, --num <1-20>         Max results (default 5–10 by pool size)
   --domain <d1,d2>         Only these domains (inline site:example.com also works)
   --exclude-domain <d,..>  Drop these domains (inline -site:example.com also works)
-  --recency <window>       day | week | month | year (dated results in the window rank first)
+  -r, --recency <window>   day | week | month | year (dated results in the window rank first)
   --max-snippet <chars>    Snippet length (default 600)
   --json                   Machine-readable output
-  --provider <spec>        auto (default) | free | dual | comma list, e.g. keenable,exa,hn,github
+  -p, --provider <spec>    auto (default) | free | dual | comma list, e.g. keenable,exa,hn,github
                            (see \`${NAME} providers\`; paid ones such as deepseek only when named or authorized)
 
 Unknown -x/--xxx words are searched literally (e.g. --dangerously-skip-permissions); words after -- always are.
+-p / -r only count as flags with a valid value (\`mkdir -p\`, \`grep -r foo\` stay query text).
+Set OMS_DEBUG=1 to print per-source timings to stderr.
 
 Examples:
   ${NAME} search "rust async cancel" site:github.com
@@ -75,7 +100,7 @@ function printFetchHelp() {
   --no-cache               Live page now: skip + refresh the 10-min local cache, ask readers to skip theirs
   --raw                    Local fetch without HTML→Markdown cleanup
   --json                   Machine-readable output (content + totalChars/offset/nextOffset/hasMore)
-  --provider <mode>        Troubleshooting only: auto (default) | local | keenable | parallel | anysearch | jina | tavily | deepseek
+  -p, --provider <mode>    Troubleshooting only: auto (default) | local | keenable | parallel | anysearch | jina | tavily | deepseek
 
 auto routes X/Twitter posts and GitHub issue/PR/release/file URLs (#L10-L40 anchors) by itself.
 
@@ -181,6 +206,16 @@ function formatSearchMarkdown(result, maxSnippet) {
 	return clampText(lines.join("\n"), 14000);
 }
 
+function isTruthyEnv(v) {
+	return /^(1|true|yes|on)$/i.test(String(v || "").trim());
+}
+
+export function formatTimings(timings) {
+	return timings
+		.map((t) => `${t.name} ${(t.ms / 1000).toFixed(1)}s ${t.status}${t.hits ? `(${t.hits})` : ""}`)
+		.join(", ");
+}
+
 function splitList(value) {
 	return value
 		? String(value).split(",").map((s) => s.trim()).filter(Boolean)
@@ -188,7 +223,17 @@ function splitList(value) {
 }
 
 async function cmdSearch(argv) {
-	const parsed = parseArgs(argv, SEARCH_SPEC);
+	const parsed = parseArgs(argv, SEARCH_SPEC, {
+		accept: {
+			"--provider": (v) => {
+				try {
+					return Boolean(resolveProviderList(v, loadConfig()));
+				} catch {
+					return false;
+				}
+			},
+		},
+	});
 	if (parsed.error) usageError(parsed.error);
 	const { flags, pos } = parsed;
 	if (parsed.help || pos.length === 0) {
@@ -215,8 +260,13 @@ async function cmdSearch(argv) {
 		maxSnippet,
 	});
 
-	if (result.errors.length && !flags["--json"]) {
-		console.error(`[warn] partial fallback (${result.errors.join(" | ")})`);
+	if (!flags["--json"]) {
+		if (result.errors.length) console.error(`[warn] partial fallback (${result.errors.join(" | ")})`);
+		if (result.skipped?.length) console.error(`[warn] skipped ${result.skipped.join("; ")}`);
+		for (const n of result.notes || []) console.error(`[note] ${n}`);
+		if (isTruthyEnv(process.env.OMS_DEBUG) && result.timings?.length) {
+			console.error(`[debug] timings: ${formatTimings(result.timings)}`);
+		}
 	}
 	if (flags["--json"]) {
 		console.log(JSON.stringify(result, null, 2));

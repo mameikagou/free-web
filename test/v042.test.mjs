@@ -239,7 +239,9 @@ test("applyRecencyCutoff drops stale hits when enough fresh ones exist, backfill
 	const undated = { url: "https://u.example/" };
 	assert.deepEqual(applyRecencyCutoff([...fresh(2), undated, nearStale, ancient], "day", 10).map((h) => h.url), [...fresh(2), undated].map((h) => h.url));
 	assert.deepEqual(applyRecencyCutoff([...fresh(1), nearStale, ancient], "day", 10).map((h) => h.url), [fresh(1)[0].url, nearStale.url], "ancient dropped, near-stale backfills");
-	assert.deepEqual(applyRecencyCutoff([nearStale, ancient], "day", 10), [nearStale, ancient], "all stale → keep, never 0 results");
+	const allStale = applyRecencyCutoff([nearStale, ancient], "day", 10);
+	assert.deepEqual(allStale.map((h) => h.url), [nearStale.url, ancient.url], "all stale → keep, never 0 results");
+	assert.ok(allStale.every((h) => h.recencyBackfilled), "kept stale hits are flagged (v0.4.4)");
 	assert.deepEqual(applyRecencyCutoff([...fresh(1), ancient], "day", 1).length, 1);
 	const list = [ancient];
 	assert.equal(applyRecencyCutoff(list, undefined, 5), list, "no recency → untouched");

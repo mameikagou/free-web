@@ -478,7 +478,7 @@ test("runProvidersWithSoftQuorum arms soft deadline when 1 succeeds, 1 fails, an
 				signal.addEventListener("abort", () => reject(new Error("aborted")));
 			});
 		},
-		{ hardTimeoutMs: 5000, softTotalMs: 60, softGraceMs: 40 },
+		{ hardTimeoutMs: 5000, softTotalMs: 60, softGraceMs: 40, soloTotalMs: 100 },
 	);
 	const elapsed = Date.now() - t0;
 	assert.equal(res.fulfilled.length, 1);

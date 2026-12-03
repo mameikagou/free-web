@@ -6,11 +6,16 @@
  * or `-site:` exclusions without quoting. `fetch` / `providers` stay strict.
  */
 
+export const RECENCY_VALUES = Object.freeze(["day", "week", "month", "year"]);
+
 export const SEARCH_SPEC = {
 	lenient: true,
 	valueFlags: ["-n", "--num", "--provider", "--domain", "--exclude-domain", "--recency", "--max-snippet"],
 	boolFlags: ["--json"],
 	integerFlags: ["-n", "--num", "--max-snippet"],
+	// Value-driven short aliases: in lenient mode they only count as flags when the value is valid
+	// (`-p exa`, `-r week`), so `mkdir -p foo`, `ssh -p 22`, `grep -r foo` stay query text.
+	shortAliases: { "-p": "--provider", "-r": "--recency" },
 };
 
 export const FETCH_SPEC = {
@@ -18,7 +23,19 @@ export const FETCH_SPEC = {
 	valueFlags: ["--max-chars", "--provider", "--objective", "--offset"],
 	boolFlags: ["--json", "--raw", "--no-cache"],
 	integerFlags: ["--max-chars", "--offset"],
+	shortAliases: { "-p": "--provider" },
 };
+
+const DEFAULT_ACCEPT = {
+	"--recency": (v) => RECENCY_VALUES.includes(String(v).toLowerCase()),
+};
+
+function shortFlagList(spec) {
+	const shorts = new Set();
+	for (const f of spec.valueFlags) if (/^-[a-z]$/i.test(f)) shorts.add(f);
+	for (const f of Object.keys(spec.shortAliases || {})) shorts.add(f);
+	return [...shorts].sort().join(" ");
+}
 
 export const PROVIDERS_SPEC = {
 	lenient: false,
@@ -73,7 +90,7 @@ function suggestFlag(token, spec) {
 /**
  * @returns {{ flags: Record<string, string|boolean>, pos: string[], notices: string[], error: string|null, help: boolean, version: boolean }}
  */
-export function parseArgs(argv, spec) {
+export function parseArgs(argv, spec, options = {}) {
 	const flags = {};
 	const pos = [];
 	const notices = [];
@@ -97,6 +114,12 @@ export function parseArgs(argv, spec) {
 		result.error = msg;
 		return result;
 	};
+	const aliases = spec.shortAliases || {};
+	const accept = { ...DEFAULT_ACCEPT, ...(options.accept || {}) };
+	const keptShort = (token, why) =>
+		notices.push(
+			`"${token}" kept as search text${why ? ` (${why})` : ""}; search flags: ${shortFlagList(spec)} --domain --recency …; put -- before query text to silence this`,
+		);
 
 	for (let i = 0; i < argv.length; i++) {
 		const arg = String(argv[i]);
@@ -128,6 +151,29 @@ export function parseArgs(argv, spec) {
 			continue;
 		}
 
+		if (Object.hasOwn(aliases, arg)) {
+			const long = aliases[arg];
+			const next = argv[i + 1];
+			if (!spec.lenient) {
+				if (next === undefined) return fail(`Missing value for ${arg}`);
+				flags[long] = String(next);
+				i++;
+				continue;
+			}
+			const ok = accept[long];
+			if (next !== undefined && ok && ok(String(next))) {
+				flags[long] = String(next);
+				i++;
+				continue;
+			}
+			keptShort(
+				next === undefined ? arg : `${arg} ${next}`,
+				next === undefined ? "" : `"${next}" is not a valid ${long.slice(2)} value`,
+			);
+			pos.push(arg);
+			continue;
+		}
+
 		if (valueFlags.has(arg)) {
 			const next = argv[i + 1];
 			if (integerFlags.has(arg) && spec.lenient) {
@@ -137,6 +183,7 @@ export function parseArgs(argv, spec) {
 					flags[arg] = String(next);
 					i++;
 				} else {
+					if (/^-[a-z]$/i.test(arg)) keptShort(arg, "not followed by a number");
 					pos.push(arg);
 				}
 				continue;
@@ -166,6 +213,7 @@ export function parseArgs(argv, spec) {
 			}
 			const hint = suggestFlag(arg, spec);
 			if (hint) notices.push(`treated "${arg}" as query text; did you mean ${hint}?`);
+			else if (/^-[a-z]$/i.test(arg)) keptShort(arg, "");
 			pos.push(arg);
 			continue;
 		}

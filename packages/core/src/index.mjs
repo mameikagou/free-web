@@ -6,9 +6,10 @@ import {
 } from "./config.mjs";
 import { canonicalCacheUrl, getPageStore, isCacheDisabledByEnv } from "./cache.mjs";
 import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
-import { cleanSnippet, htmlToMarkdown, isBlockedOrThinContent } from "./html.mjs";
+import { cleanSnippet, htmlToMarkdown, isBlockedOrThinContent, looksLikeChallengePage } from "./html.mjs";
 import { assertHttpUrl, fetchText, USER_AGENT } from "./http.mjs";
-import { applyRecencyCutoff, mergeMultiHits, rankHits, runProvidersWithSoftQuorum } from "./merge.mjs";
+import { describeCooldown, providerCooldown, recordProviderFailure, recordProviderSuccess } from "./health.mjs";
+import { applyRecencyCutoff, isShellText, mergeMultiHits, rankHits, runProvidersWithSoftQuorum, SEARCH_BUDGET } from "./merge.mjs";
 import { acceptLanguageFor, detectLocaleRedirect } from "./locale.mjs";
 import { extractByObjective } from "./objective.mjs";
 import { fetchAnysearch, isAnysearchCoolingDown, searchAnysearch } from "./providers/anysearch.mjs";
@@ -123,6 +124,10 @@ export function postprocessHits(hits, { domains, excludeDomains, excludePathFilt
 }
 
 const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
+/** A slow exclusive vertical starts the general pool in parallel after this long. */
+const VERTICAL_HEDGE_MS = 2500;
+/** Any fallback pool still gets at least this much time even when the shared deadline is near. */
+const MIN_FALLBACK_BUDGET_MS = 3000;
 
 export async function search(query, options = {}) {
 	const config = options.config || loadConfig();
@@ -157,59 +162,160 @@ export async function search(query, options = {}) {
 		activeProviders = activeProviders.filter((p) => p !== "anysearch");
 	}
 
-	const verticalRoute = isDefaultMode ? resolveVerticalRoute(domains) : { exclusive: null, extra: [] };
+	// Short circuit breaker for providers that keep failing server-side (5xx / network).
+	const skipped = [];
+	const notes = [];
+	const nowMs = Date.now();
+	if (activeProviders.length > 1) {
+		const healthy = activeProviders.filter((p) => {
+			const cd = providerCooldown(p, nowMs);
+			if (cd) skipped.push(describeCooldown(p, cd, nowMs));
+			return !cd;
+		});
+		if (healthy.length) activeProviders = healthy;
+		else skipped.length = 0; // everyone is cooling down: try them all rather than return nothing
+	} else if (activeProviders.length === 1) {
+		const cd = providerCooldown(activeProviders[0], nowMs);
+		if (cd) notes.push(`${describeCooldown(activeProviders[0], cd, nowMs)}; trying anyway because it was requested explicitly`);
+	}
+
+	let verticalRoute = isDefaultMode ? resolveVerticalRoute(domains) : { exclusive: null, extra: [] };
+	if (verticalRoute.exclusive) {
+		const cd = providerCooldown(verticalRoute.exclusive, nowMs);
+		if (cd) {
+			skipped.push(describeCooldown(verticalRoute.exclusive, cd, nowMs));
+			verticalRoute = { ...verticalRoute, exclusive: null };
+		}
+	}
 	if (verticalRoute.extra.length) {
 		for (const vp of [...verticalRoute.extra].reverse()) {
-			if (!activeProviders.includes(vp)) activeProviders.unshift(vp);
+			if (!activeProviders.includes(vp) && !providerCooldown(vp, nowMs)) activeProviders.unshift(vp);
 		}
 	}
 
-	const runForPool = (pool) => {
+	const budget = { ...SEARCH_BUDGET, ...(options.budget || {}) };
+	const verticalHedgeMs = options.budget?.verticalHedgeMs ?? VERTICAL_HEDGE_MS;
+	const tStart = Date.now();
+	const deadline = tStart + budget.hardTimeoutMs;
+	const remainingBudget = () => Math.max(MIN_FALLBACK_BUDGET_MS, deadline - Date.now());
+	const timings = [];
+
+	const runForPool = (pool, { signal: extraSignal, hardTimeoutMs } = {}) => {
 		let perSource = pool.length === 1
 			? num
 			: Math.max(4, Math.min(10, Math.ceil(num * 0.6) + 1));
 		// Ask for a little extra when we will hard-filter excluded domains afterwards.
 		if (excludeDomains?.length) perSource = Math.min(20, perSource + 2);
+		const poolSignal = extraSignal && options.signal
+			? AbortSignal.any([extraSignal, options.signal])
+			: extraSignal || options.signal;
 
-		const runner = (name, signal) => {
+		const runner = async (name, signal) => {
 			// Verticals keep their own scoping (github turns site:github.com/owner/repo into repo:owner/repo, so
 			// its path words are not re-injected); general engines get path words from site:host/path appended.
 			const providerQuery = VERTICAL_PROVIDERS.has(name)
 				? buildKeywordQuery(parsedQuery, { skipHosts: name === "github" ? ["github.com"] : [], hostFallback: false })
 				: keywordQuery;
-			return SEARCH_RUNNERS[name](providerQuery, {
-				config,
-				num: perSource,
-				domains,
-				excludeDomains,
-				recency,
-				maxSnippet,
-				rawQuery: parsedQuery.rawQuery,
-				signal: options.signal ? AbortSignal.any([signal, options.signal]) : signal,
-			});
+			try {
+				const res = await SEARCH_RUNNERS[name](providerQuery, {
+					config,
+					num: perSource,
+					domains,
+					excludeDomains,
+					recency,
+					maxSnippet,
+					rawQuery: parsedQuery.rawQuery,
+					signal: poolSignal ? AbortSignal.any([signal, poolSignal]) : signal,
+				});
+				recordProviderSuccess(name);
+				return res;
+			} catch (err) {
+				// Our own cuts (soft-timeout, hedge loser, caller abort) say nothing about provider health.
+				if (!signal.aborted && !poolSignal?.aborted) recordProviderFailure(name, err);
+				throw err;
+			}
 		};
-		return runProvidersWithSoftQuorum(pool, runner, { signal: options.signal });
+		const limit = hardTimeoutMs ?? remainingBudget();
+		const singleLimit = !verticalRoute.exclusive && !hardTimeoutMs && pool.length === 1
+			? budget.singleTimeoutMs
+			: Math.min(budget.singleTimeoutMs, limit);
+		return runProvidersWithSoftQuorum(pool, runner, {
+			signal: poolSignal,
+			hardTimeoutMs: limit,
+			singleTimeoutMs: singleLimit,
+			softTotalMs: budget.softTotalMs,
+			softGraceMs: budget.graceMs,
+			soloTotalMs: budget.soloTotalMs,
+		}).then((res) => {
+			timings.push(...(res.timings || []));
+			return res;
+		});
 	};
+	// A pool we cancelled ourselves (hedge loser) resolves as empty instead of rejecting.
+	const runCancellablePool = (pool, ctrl) =>
+		runForPool(pool, { signal: ctrl.signal }).catch((err) => {
+			if (options.signal?.aborted) throw err;
+			for (const name of pool) timings.push({ name, ms: Date.now() - tStart, status: "cut", hits: 0 });
+			return { fulfilled: [], errors: [], timings: [], cancelled: true };
+		});
+	const hasHits = (res) => res.fulfilled.some((r) => r?.hits?.length);
 
 	let fulfilled = [];
 	let errors = [];
 
-	// Fast-path exclusive vertical (e.g. site:news.ycombinator.com -> hn, site:github.com -> github).
-	// Falls back to the general pool automatically if the vertical fails or returns 0 hits.
+	// Fast-path exclusive vertical (e.g. site:news.ycombinator.com -> hn, site:github.com -> github), hedged:
+	// a fast vertical failure falls back at once; a slow vertical starts the general pool in parallel after
+	// verticalHedgeMs. Everything shares one deadline so a dead vertical cannot add a second full budget.
 	if (verticalRoute.exclusive) {
-		const verticalRes = await runForPool([verticalRoute.exclusive]);
-		if (verticalRes.fulfilled.length && verticalRes.fulfilled[0].hits.length > 0) {
-			fulfilled = verticalRes.fulfilled;
-			errors = verticalRes.errors;
-		} else {
-			if (verticalRes.errors.length) {
-				errors = [...verticalRes.errors];
+		const vName = verticalRoute.exclusive;
+		const vCtrl = new AbortController();
+		const gCtrl = new AbortController();
+		const vertical = runCancellablePool([vName], vCtrl);
+		let general = null;
+		const startGeneral = () => (general ??= runCancellablePool(activeProviders, gCtrl));
+		let hedgeTimer = null;
+		const early = await Promise.race([
+			vertical.then((res) => ({ kind: "vertical", res })),
+			new Promise((resolve) => {
+				hedgeTimer = setTimeout(() => resolve({ kind: "hedge" }), verticalHedgeMs);
+			}),
+		]);
+		clearTimeout(hedgeTimer);
+		const fellBack = (vRes) => (vRes.errors.length ? [...vRes.errors] : [`${vName}: 0 hits, fell back to general pool`]);
+		if (early.kind === "vertical") {
+			if (hasHits(early.res)) {
+				fulfilled = early.res.fulfilled;
+				errors = early.res.errors;
 			} else {
-				errors = [`${verticalRoute.exclusive}: 0 hits, fell back to general pool`];
+				const gRes = await startGeneral();
+				fulfilled = gRes.fulfilled;
+				errors = [...fellBack(early.res), ...gRes.errors];
 			}
-			const generalRes = await runForPool(activeProviders);
-			fulfilled = generalRes.fulfilled;
-			errors = [...errors, ...generalRes.errors];
+		} else {
+			startGeneral();
+			const first = await Promise.race([
+				vertical.then((res) => ({ kind: "vertical", res })),
+				general.then((res) => ({ kind: "general", res })),
+			]);
+			if (first.kind === "vertical" && hasHits(first.res)) {
+				gCtrl.abort(new Error("hedge settled"));
+				await general;
+				fulfilled = first.res.fulfilled;
+				errors = first.res.errors;
+			} else if (first.kind === "vertical") {
+				const gRes = await general;
+				fulfilled = gRes.fulfilled;
+				errors = [...fellBack(first.res), ...gRes.errors];
+			} else if (hasHits(first.res)) {
+				vCtrl.abort(new Error("hedge settled"));
+				await vertical;
+				fulfilled = first.res.fulfilled;
+				errors = [`${vName}: slower than the general pool, not used`, ...first.res.errors];
+			} else {
+				const vRes = await vertical;
+				fulfilled = hasHits(vRes) ? vRes.fulfilled : first.res.fulfilled;
+				errors = [...(hasHits(vRes) ? [] : fellBack(vRes)), ...first.res.errors];
+			}
 		}
 	} else {
 		const res = await runForPool(activeProviders);
@@ -225,7 +331,8 @@ export async function search(query, options = {}) {
 	}
 
 	if (fulfilled.length === 0) {
-		throw new Error(`All search providers failed: ${errors.join(" | ")}`);
+		const extra = skipped.length ? ` | skipped: ${skipped.join("; ")}` : "";
+		throw new Error(`All search providers failed: ${errors.join(" | ")}${extra}`);
 	}
 
 	// Every exit path (single-source fast path included) goes through the same cleanup.
@@ -242,6 +349,7 @@ export async function search(query, options = {}) {
 		demoteHosts: config.rank?.demoteHosts,
 		preferHosts: config.rank?.preferHosts,
 		pathFilters: parsedQuery.pathFilters,
+		query: parsedQuery.rawQuery,
 	};
 	const ranked = cleanedFulfilled.length === 1 && singleDomainScoped
 		? rankHits(cleanedFulfilled[0].hits, rank)
@@ -250,13 +358,21 @@ export async function search(query, options = {}) {
 			rank,
 			preferChinese: CJK_RE.test(parsedQuery.rawQuery),
 		});
-	const hits = applyRecencyCutoff(ranked, recency, num).slice(0, num);
+	const hits = applyRecencyCutoff(ranked, recency, num)
+		.slice(0, num)
+		// A loading / bot-check placeholder carries no information; the ranker already pushed such hits down.
+		.map((h) => (isShellText(h.snippet) ? { ...h, snippet: "" } : h));
+	const backfilled = hits.filter((h) => h.recencyBackfilled).length;
+	if (backfilled) notes.push(`${backfilled} older result${backfilled > 1 ? "s" : ""} backfilled (not enough within --recency ${recency})`);
 
 	return {
 		query,
 		providers: fulfilled.map((r) => r.provider),
 		errors,
 		hits,
+		timings,
+		...(skipped.length ? { skipped } : {}),
+		...(notes.length ? { notes } : {}),
 		...(excludeDomains?.length ? { excludeDomains } : {}),
 	};
 }
@@ -275,7 +391,9 @@ async function fetchLocalPage(url, { raw = false, timeoutMs = 10000, signal } = 
 		signal,
 	});
 	if (!response.ok) {
-		throw new Error(`HTTP ${response.status}`);
+		const challenged = response.headers.get("cf-mitigated") === "challenge" ||
+			([403, 429, 503].includes(response.status) && looksLikeChallengePage("", body));
+		throw new Error(challenged ? `HTTP ${response.status} (bot-check challenge)` : `HTTP ${response.status}`);
 	}
 
 	const finalUrl = response.url || href;
@@ -431,7 +549,20 @@ export function runHedged(first, second, delayMs, outerSignal) {
 	});
 }
 
-async function runFetchStep(step, href, { config, raw, mode, objective, fetchCap, signal, noCache }) {
+/** Readers that render someone else's copy of the page: they can hand back a bot-check page as if it were content. */
+const REMOTE_READER_STEPS = new Set(["keenable", "parallel", "anysearch", "jina", "tavily", "deepseek"]);
+
+async function runFetchStep(step, href, args) {
+	const res = await dispatchFetchStep(step, href, args);
+	// A remote reader that got a Cloudflare / slider challenge: treat as a failure (next reader, nothing cached).
+	// Judged by challenge markers only, never by length, so short legitimate pages (posts, notes) pass.
+	if (REMOTE_READER_STEPS.has(step) && looksLikeChallengePage(res?.title, res?.content)) {
+		throw new Error("returned a bot-check / challenge page instead of the content");
+	}
+	return res;
+}
+
+async function dispatchFetchStep(step, href, { config, raw, mode, objective, fetchCap, signal, noCache }) {
 	if (step === "local") {
 		return fetchLocalPage(href, { raw, timeoutMs: mode === "auto" ? 8000 : 15000, signal });
 	}
