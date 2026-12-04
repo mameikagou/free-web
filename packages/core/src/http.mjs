@@ -3,20 +3,191 @@ export const USER_AGENT =
 
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 
-export function assertHttpUrl(rawUrl) {
+/**
+ * Validate an http(s) URL and return its normalized href.
+ * URLs carrying credentials (`https://user:pass@host/`) are refused by default: they would be forwarded to remote
+ * readers, echoed in errors and written into cache keys. Pass { allowCredentials: true } for trusted config values
+ * (e.g. a private SearXNG endpoint) that strip them before any request.
+ */
+export function assertHttpUrl(rawUrl, { allowCredentials = false } = {}) {
 	let parsed;
 	try {
 		parsed = new URL(String(rawUrl || "").trim());
 	} catch {
-		throw new Error(`Invalid URL: ${rawUrl}`);
+		throw new Error(`Invalid URL: ${redactUrlCredentials(rawUrl)}`);
 	}
 	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
 		throw new Error(`Unsupported URL protocol: ${parsed.protocol}`);
 	}
+	if (!allowCredentials && (parsed.username || parsed.password)) {
+		throw new Error("URL contains credentials (user:pass@host); remove them before fetching");
+	}
 	return parsed.href;
 }
 
+/** Replace `user:pass@` in anything URL-shaped with `***@` (for error messages and logs). */
+export function redactUrlCredentials(text) {
+	return String(text ?? "").replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi, "$1***@");
+}
+
+/** True for http(s) URLs only — result links with javascript:, data:, file: … schemes are dropped. */
+export function isHttpUrl(rawUrl) {
+	try {
+		const { protocol } = new URL(String(rawUrl || "").trim());
+		return protocol === "http:" || protocol === "https:";
+	} catch {
+		return false;
+	}
+}
+
+function ipv4ToInt(ip) {
+	const parts = ip.split(".");
+	if (parts.length !== 4) return null;
+	let n = 0;
+	for (const part of parts) {
+		if (!/^\d{1,3}$/.test(part) || Number(part) > 255) return null;
+		n = n * 256 + Number(part);
+	}
+	return n;
+}
+
+const PRIVATE_V4_RANGES = [
+	["0.0.0.0", 8], // "this network" (0.0.0.0 reaches localhost on Linux)
+	["10.0.0.0", 8],
+	["100.64.0.0", 10], // carrier-grade NAT
+	["127.0.0.0", 8],
+	["169.254.0.0", 16], // link-local incl. cloud metadata 169.254.169.254
+	["172.16.0.0", 12],
+	["192.0.0.0", 24],
+	["192.0.2.0", 24],
+	["192.168.0.0", 16],
+	// 198.18.0.0/15 (benchmarking) is deliberately NOT listed: Clash/Surge/mihomo "fake-ip" DNS answers every public
+	// name with an address from it, so refusing it would block all fetches on proxied machines.
+	["198.51.100.0", 24],
+	["203.0.113.0", 24],
+	["224.0.0.0", 4], // multicast
+	["240.0.0.0", 4], // reserved + broadcast
+].map(([base, bits]) => [ipv4ToInt(base), bits]);
+
+function isPrivateIpv4(ip) {
+	const n = ipv4ToInt(ip);
+	if (n === null) return false;
+	return PRIVATE_V4_RANGES.some(([base, bits]) => Math.floor(n / 2 ** (32 - bits)) === Math.floor(base / 2 ** (32 - bits)));
+}
+
+/** Expand an IPv6 literal (no brackets) into 8 16-bit groups; null when it is not one. */
+function ipv6Groups(ip) {
+	let s = String(ip).toLowerCase().replace(/%.*$/, "");
+	if (!s.includes(":")) return null;
+	const v4 = s.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
+	if (v4) {
+		const n = ipv4ToInt(v4[1]);
+		if (n === null) return null;
+		s = `${s.slice(0, -v4[1].length)}${Math.floor(n / 65536).toString(16)}:${(n % 65536).toString(16)}`;
+	}
+	const halves = s.split("::");
+	if (halves.length > 2) return null;
+	const head = halves[0] ? halves[0].split(":") : [];
+	const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+	const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+	if (fill < 0) return null;
+	const groups = [...head, ...Array(fill).fill("0"), ...tail];
+	if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+	return groups.map((g) => parseInt(g, 16));
+}
+
+/** Loopback, private, link-local, CGNAT, multicast, reserved, IPv4-mapped/NAT64 forms of those, … */
+export function isPrivateIp(ip) {
+	const raw = String(ip || "").replace(/^\[|\]$/g, "");
+	if (ipv4ToInt(raw) !== null) return isPrivateIpv4(raw);
+	const g = ipv6Groups(raw);
+	if (!g) return false;
+	const v4At = (hi, lo) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+	if (g.slice(0, 6).every((x) => x === 0)) return g[6] === 0 && g[7] <= 1 ? true : isPrivateIpv4(v4At(g[6], g[7])); // ::, ::1, ::a.b.c.d
+	if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return isPrivateIpv4(v4At(g[6], g[7])); // ::ffff:a.b.c.d
+	if (g[0] === 0x64 && g[1] === 0xff9b) return isPrivateIpv4(v4At(g[6], g[7])); // NAT64
+	if (g[0] === 0x2002) return isPrivateIpv4(v4At(g[1], g[2])); // 6to4
+	if ((g[0] & 0xfe00) === 0xfc00) return true; // unique local fc00::/7
+	if ((g[0] & 0xffc0) === 0xfe80) return true; // link-local
+	if ((g[0] & 0xffc0) === 0xfec0) return true; // site-local (deprecated)
+	if ((g[0] & 0xff00) === 0xff00) return true; // multicast
+	if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // documentation
+	return false;
+}
+
+/** Host names that never leave the machine / LAN, plus private IP literals (after WHATWG URL normalization). */
+export function isPrivateHostname(hostname) {
+	const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+	if (!h) return true;
+	if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".home.arpa")) {
+		return true;
+	}
+	if (!h.includes(".") && !h.includes(":")) return true; // single-label intranet names (e.g. "router", "metadata")
+	return isPrivateIp(h);
+}
+
+/**
+ * Private-network guard for URLs requested by untrusted callers (MCP clients): refuses loopback/LAN/metadata
+ * hosts, also when a public-looking name resolves to a private address. DNS failures are left to the fetch itself.
+ */
+export async function assertPublicUrl(rawUrl, { lookup } = {}) {
+	const href = assertHttpUrl(rawUrl);
+	const host = new URL(href).hostname.replace(/^\[|\]$/g, "");
+	const blocked = () => {
+		const err = new Error(`Refusing to fetch a private-network address (${host}); set OMS_ALLOW_PRIVATE_NETWORK=1 to allow`);
+		err.code = "OMS_PRIVATE_NETWORK";
+		return err;
+	};
+	if (isPrivateHostname(host)) throw blocked();
+	if (ipv4ToInt(host) !== null || ipv6Groups(host)) return href;
+	let addresses = [];
+	try {
+		const doLookup = lookup || (await import("node:dns/promises")).lookup;
+		addresses = await doLookup(host, { all: true, verbatim: true });
+	} catch {
+		return href;
+	}
+	if (addresses.some((a) => isPrivateIp(a?.address ?? a))) throw blocked();
+	return href;
+}
+
+/** Valid recency windows for searches; anything else is rejected instead of being pasted into queries. */
+export const RECENCY_VALUES = Object.freeze(["day", "week", "month", "year"]);
+
+/** Normalize a recency value: undefined/"" → undefined; valid → lowercase; otherwise throws. */
+export function normalizeRecency(raw) {
+	if (raw === undefined || raw === null || raw === "") return undefined;
+	const v = String(raw).trim().toLowerCase();
+	if (!v) return undefined;
+	if (!RECENCY_VALUES.includes(v)) throw new Error(`Invalid recency "${raw}": use day, week, month, or year`);
+	return v;
+}
+
+/** Charset declared in the first bytes of an HTML/XML document (<meta charset>, http-equiv content, <?xml encoding>). */
+function sniffDocumentCharset(headAscii) {
+	const xml = headAscii.match(/^\s*<\?xml\b[^>]*?\bencoding\s*=\s*["']([a-zA-Z0-9._-]+)["']/i);
+	if (xml) return xml[1];
+	const metaRe = /<meta\b((?:"[^"]*"|'[^']*'|[^'"<>])*)>/gi;
+	for (const m of headAscii.matchAll(metaRe)) {
+		const attrs = {};
+		for (const a of m[1].matchAll(/([^\s"'=<>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?/g)) {
+			const name = a[1].toLowerCase();
+			if (!(name in attrs)) attrs[name] = a[2] ?? a[3] ?? a[4] ?? "";
+		}
+		if (attrs.charset) return attrs.charset.trim();
+		if (!/^\s*content-type\s*$/i.test(attrs["http-equiv"] || "")) continue;
+		const charset = String(attrs.content || "").match(/charset\s*=\s*["']?([a-zA-Z0-9._-]+)/i);
+		if (charset) return charset[1];
+	}
+	return "";
+}
+
 export function decodeResponseBuffer(buf, contentType = "") {
+	// A byte-order mark wins over every declaration (WHATWG encoding sniffing) and is never part of the text.
+	if (buf.byteLength >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return buf.subarray(3).toString("utf8");
+	if (buf.byteLength >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder("utf-16le").decode(buf.subarray(2));
+	if (buf.byteLength >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder("utf-16be").decode(buf.subarray(2));
+
 	const ct = String(contentType || "");
 	const headerCharset = ct.match(/charset\s*=\s*["']?([a-zA-Z0-9._-]+)/i)?.[1];
 	let charset = headerCharset ? headerCharset.trim().toLowerCase() : "";
@@ -25,11 +196,9 @@ export function decodeResponseBuffer(buf, contentType = "") {
 	// JSON responses can contain raw HTML snippets that must never re-decode the whole payload as GBK.
 	const shouldSniffMeta = !ct.trim() || /\b(?:html|xml|xhtml)\b/i.test(ct);
 	if (!charset && shouldSniffMeta && buf.byteLength > 0) {
-		const headAscii = buf.subarray(0, Math.min(buf.byteLength, 4096)).toString("latin1");
-		const metaCharset =
-			headAscii.match(/<meta[^>]+charset\s*=\s*["']?\s*([a-zA-Z0-9._-]+)/i)?.[1] ||
-			headAscii.match(/<meta[^>]+content\s*=\s*["'][^"']*charset\s*=\s*([a-zA-Z0-9._-]+)/i)?.[1];
-		if (metaCharset) charset = metaCharset.trim().toLowerCase();
+		const sniffed = sniffDocumentCharset(buf.subarray(0, Math.min(buf.byteLength, 4096)).toString("latin1"));
+		// A document whose ASCII-compatible bytes we just read cannot really be UTF-16: browsers treat such a meta as UTF-8.
+		if (sniffed) charset = /^utf-?16/i.test(sniffed) ? "utf-8" : sniffed.trim().toLowerCase();
 	}
 
 	if (charset && charset !== "utf-8" && charset !== "utf8") {

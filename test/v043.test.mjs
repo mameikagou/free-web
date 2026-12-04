@@ -59,7 +59,9 @@ test("Jina Reader: Final URL and Published Time are parsed; x-no-cache only on r
 		"https://www.bmai.com/",
 	);
 	assert.equal(parsed.finalUrl, "https://www.bmai.com/en/");
-	assert.equal(parsed.publishedAt, "2026-12-02T08:10:00.000Z");
+	// v0.4.6: Jina's "Published Time" is the page's Last-Modified, so it is an update time, not a publish date.
+	assert.equal(parsed.updatedAt, "2026-12-02T08:10:00.000Z");
+	assert.equal(parsed.publishedAt, undefined);
 	const plain = parseJinaReaderBody(jinaBody("https://a.example/x"), "https://a.example/x");
 	assert.equal(plain.finalUrl, "https://a.example/x", "falls back to URL Source");
 	assert.equal(plain.publishedAt, undefined);

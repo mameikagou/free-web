@@ -65,7 +65,7 @@ Examples:
   ${NAME} fetch <url> --objective "refund policy"   # only the relevant passages
 
 Leave --provider unset: auto already routes X posts, GitHub issue/PR/release/file URLs and JS-heavy pages.
-MCP server is a separate package: npx -y @oh-my-search/mcp (or oh-my-search-mcp from this repo).
+MCP server: oh-my-search-mcp (installed alongside), or npx -y --package github:mameikagou/oh-my-search oh-my-search-mcp
 ${HELP_FOOTER}`);
 }
 
@@ -151,6 +151,7 @@ function printConfigHelp() {
 		`Behavior:`,
 		`  OMS_GITHUB_USE_GH_CLI=1   reuse \`gh auth token\` (config: githubUseGhCli). Default OFF: gh credentials are never read.`,
 		`  OMS_NO_CACHE=1            disable the 10-minute page cache (reads and writes)`,
+		`  OMS_ALLOW_PRIVATE_NETWORK=1  let the MCP server fetch localhost/LAN/metadata URLs (refused by default; the CLI always may)`,
 		`  OMS_CACHE_DIR=<dir>       cache/state location (default $XDG_CACHE_HOME/oh-my-search)`,
 		`  OMS_NO_UPDATE_CHECK=1     no daily "new version available" hint (read-only, never auto-updates)`,
 		`  config "rank": { "demoteHosts": [...], "preferHosts": [...] }   tune search ranking by host`,
@@ -251,14 +252,20 @@ async function cmdSearch(argv) {
 		usageError(`Invalid --recency "${recency}" (use day, week, month, or year)`);
 	}
 
-	const result = await search(query, {
-		provider: flags["--provider"] || "auto",
-		num: num ? Number(num) : undefined,
-		domains: splitList(flags["--domain"]),
-		excludeDomains: splitList(flags["--exclude-domain"]),
-		recency,
-		maxSnippet,
-	});
+	let result;
+	try {
+		result = await search(query, {
+			provider: flags["--provider"] || "auto",
+			num: num ? Number(num) : undefined,
+			domains: splitList(flags["--domain"]),
+			excludeDomains: splitList(flags["--exclude-domain"]),
+			recency,
+			maxSnippet,
+		});
+	} catch (err) {
+		if (err?.code === "OMS_EMPTY_QUERY") usageError(err.message);
+		throw err;
+	}
 
 	if (!flags["--json"]) {
 		if (result.errors.length) console.error(`[warn] partial fallback (${result.errors.join(" | ")})`);
@@ -306,6 +313,7 @@ async function cmdFetch(argv) {
 	}
 	const header = [`# ${res.title}`, `URL: ${res.finalUrl}`, `Source: ${res.source}${res.cached ? " (cached)" : ""}`];
 	if (res.publishedAt) header.push(`Published: ${res.publishedAt}`);
+	else if (res.updatedAt) header.push(`Updated: ${res.updatedAt}`);
 	for (const w of res.warnings || []) header.push(`Warning: ${w}`);
 	if (res.lineRange) header.push(`Lines: ${res.lineRange.from}–${res.lineRange.to} of ${res.lineRange.totalLines}`);
 	if (res.objectiveNote) header.push(`Note: ${res.objectiveNote}`);
@@ -325,6 +333,7 @@ function cmdProviders(argv) {
 		return;
 	}
 	const { flags } = parsed;
+	if (parsed.pos.length) usageError(`Unexpected argument: ${parsed.pos[0]} (providers takes no arguments)`);
 	const config = loadConfig();
 	const rows = getProviderStatuses(config);
 	if (flags["--json"]) {
@@ -382,6 +391,7 @@ export async function cmdUpdate(argv, deps = {}) {
 		return;
 	}
 	const { flags } = parsed;
+	if (parsed.pos.length) usageError(`Unexpected argument: ${parsed.pos[0]} (update takes only --check / --force)`);
 	const checkLatest = deps.checkLatest || (() => runUpdateCheck({ throwOnError: true }));
 	const install = deps.install || detectInstall(CLI_DIR);
 	const command = updateCommandFor(install);
@@ -399,6 +409,7 @@ export async function cmdUpdate(argv, deps = {}) {
 
 	if (flags["--check"]) {
 		if (newer) console.log(`update:  ${NAME} update   (runs: ${command.display})`);
+		if (!latest) process.exitCode = 1; // the check itself failed: scripts must be able to tell
 		return;
 	}
 	if (!newer && !flags["--force"]) {
@@ -447,7 +458,7 @@ export async function main(argv, { scriptPath } = {}) {
 		} else if (cmd === "mcp") {
 			// Deliberately not bundled: the CLI never loads MCP server code.
 			console.error(
-				`The MCP server is a separate package. Run it with:\n  npx -y @oh-my-search/mcp\n  (from a checkout: node packages/mcp/bin/oh-my-search-mcp.mjs; installed from GitHub: oh-my-search-mcp)`,
+				`The MCP server is a separate command. Run it with:\n  oh-my-search-mcp            (installed with this CLI from GitHub)\n  npx -y --package github:mameikagou/oh-my-search oh-my-search-mcp\n  node packages/mcp/bin/oh-my-search-mcp.mjs   (from a checkout)`,
 			);
 			process.exitCode = 2;
 			return;
@@ -467,7 +478,7 @@ export async function main(argv, { scriptPath } = {}) {
 	// Update hint: local file read only (no network on this path); refresh happens in a detached child.
 	if (!isUpdateCheckDisabled()) {
 		if (!wantsJson && process.exitCode !== 2) {
-			const notice = updateNotice({ currentVersion: CLI_VERSION, installDir: CLI_DIR });
+			const notice = updateNotice({ currentVersion: CLI_VERSION, installDir: CLI_DIR, cliName: NAME });
 			if (notice) console.error(notice);
 		}
 		if (scriptPath) maybeScheduleUpdateCheck(scriptPath);

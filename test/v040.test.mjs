@@ -142,7 +142,8 @@ test("CLI does not ship an MCP server: `oh-my-search mcp` only points at the sep
 	const r = nodeRun("packages/cli/bin/oh-my-search.mjs", ["mcp"]);
 	assert.equal(r.status, 2);
 	assert.equal(r.stdout, "");
-	assert.match(r.stderr, /@oh-my-search\/mcp/);
+	assert.match(r.stderr, /oh-my-search-mcp/);
+	assert.doesNotMatch(r.stderr, /@oh-my-search\/mcp/, "the npm scope is not published: never suggest npx @oh-my-search/mcp");
 	const help = nodeRun("packages/cli/bin/oh-my-search.mjs", ["--help"]).stdout;
 	assert.ok(help.trimEnd().split("\n").length <= 22);
 	assert.match(help, /oms/);
@@ -207,7 +208,7 @@ test("legacy FREE_WEB_GITHUB_USE_GH_CLI and FREE_WEB_DEEPSEEK_API_KEY still work
 
 function mcpHarness(options = {}) {
 	const sent = [];
-	const server = createMcpServer({ version: "0.4.0", send: (m) => sent.push(m), ...options });
+	const server = createMcpServer({ version: "0.4.0", send: (m) => sent.push(m), allowPrivateNetwork: true, ...options }); // offline mocks: skip DNS checks
 	const call = async (msg) => {
 		const before = sent.length;
 		await server.handleLine(JSON.stringify(msg));

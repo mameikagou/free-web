@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { createStore } from "../cache.mjs";
 import { getCacheDir } from "../config.mjs";
-import { readJsonFile, writeJsonFileAtomic } from "../state-file.mjs";
+import { readJsonFile, updateJsonFile } from "../state-file.mjs";
 import { decodeHtmlEntities, htmlToMarkdown } from "../html.mjs";
 import { fetchText, USER_AGENT } from "../http.mjs";
 
@@ -170,10 +170,6 @@ function loadRateState() {
 	return readJsonFile(stateFile());
 }
 
-function saveRateState(state) {
-	writeJsonFileAtomic(stateFile(), state); // non-fatal on failure
-}
-
 function recordRate(authKind, headers) {
 	// A missing header must stay "unknown" — Number(null) would read as 0 and fake an exhausted quota.
 	const rawRemaining = headers?.get?.("x-ratelimit-remaining");
@@ -182,36 +178,39 @@ function recordRate(authKind, headers) {
 	const limit = Number(headers?.get?.("x-ratelimit-limit"));
 	const resource = String(headers?.get?.("x-ratelimit-resource") || "core");
 	if (!Number.isFinite(remaining) || resource !== "core") return null;
-	const state = loadRateState();
-	state[authKind] = { remaining, reset: Number.isFinite(reset) ? reset : 0, limit: Number.isFinite(limit) ? limit : 0, at: Date.now() };
-	saveRateState(state);
-	return state[authKind];
+	const entry = { remaining, reset: Number.isFinite(reset) ? reset : 0, limit: Number.isFinite(limit) ? limit : 0, at: Date.now() };
+	updateJsonFile(stateFile(), (state) => ({ ...state, [authKind]: entry })); // non-fatal on failure
+	return entry;
 }
 
-// Repo visibility (public/private) — the issue & release payloads don't carry it. Cached 24h in the state file.
+// Repo visibility (public/private) — the issue & release payloads don't carry it. Cached in the state file:
+// "private" for 24h, "public" only for 1h, so a repo that is switched to private stops being cached on disk soon.
 const VISIBILITY_TTL_MS = 24 * 60 * 60 * 1000;
+const PUBLIC_VISIBILITY_TTL_MS = 60 * 60 * 1000;
 
 function visibilityKey(owner, repo) {
 	return `${owner}/${repo}`.toLowerCase();
 }
 
+const visibilityTtl = (entry) => (entry?.public ? PUBLIC_VISIBILITY_TTL_MS : VISIBILITY_TTL_MS);
+
 /** @returns {boolean | undefined} true = public, false = private, undefined = unknown/expired */
 export function knownRepoPublic(owner, repo) {
 	const entry = loadRateState().visibility?.[visibilityKey(owner, repo)];
-	if (!entry || typeof entry.public !== "boolean" || Date.now() - (entry.at || 0) > VISIBILITY_TTL_MS) return undefined;
+	if (!entry || typeof entry.public !== "boolean" || Date.now() - (entry.at || 0) > visibilityTtl(entry)) return undefined;
 	return entry.public;
 }
 
 function recordRepoPublic(owner, repo, isPublic) {
-	const state = loadRateState();
-	const vis = state.visibility && typeof state.visibility === "object" ? state.visibility : {};
-	const now = Date.now();
-	for (const [k, v] of Object.entries(vis)) {
-		if (now - (v?.at || 0) > VISIBILITY_TTL_MS) delete vis[k];
-	}
-	vis[visibilityKey(owner, repo)] = { public: Boolean(isPublic), at: now };
-	state.visibility = vis;
-	saveRateState(state);
+	updateJsonFile(stateFile(), (state) => {
+		const vis = state.visibility && typeof state.visibility === "object" ? { ...state.visibility } : {};
+		const now = Date.now();
+		for (const [k, v] of Object.entries(vis)) {
+			if (now - (v?.at || 0) > visibilityTtl(v)) delete vis[k];
+		}
+		vis[visibilityKey(owner, repo)] = { public: Boolean(isPublic), at: now };
+		return { ...state, visibility: vis };
+	});
 }
 
 /** Authenticated only: one GET /repos/{o}/{r} per repo per 24h. Any failure → treat as private (memory-only cache). */
@@ -463,7 +462,11 @@ async function fetchIssue(route, ctx) {
 	if (issue.pull_request) {
 		return fetchPull({ ...route, kind: "pull" }, ctx);
 	}
-	const { comments, note } = await fetchLatestComments(ctx, base, issue.comments || 0);
+	// Comments are secondary: a 502 on the comments page must not lose the issue itself (same as PRs).
+	const { comments, note } = await fetchLatestComments(ctx, base, issue.comments || 0).catch((e) => ({
+		comments: [],
+		note: `(comments unavailable: ${e.message})`,
+	}));
 	const state = issue.state === "closed"
 		? `closed${issue.state_reason ? ` (${issue.state_reason.replace(/_/g, " ")})` : ""}`
 		: `open${issue.state_reason === "reopened" ? " (reopened)" : ""}`;
@@ -545,9 +548,11 @@ async function fetchPull(route, ctx) {
 	let commitsBlock = "";
 	if (Array.isArray(commits) && commits.length) {
 		const shown = commits.slice(-MAX_COMMITS_SHOWN).reverse();
-		commitsBlock = `## Latest commits (newest first, ${shown.length} of ${pr.commits})\n${shown
-			.map((c) => `- \`${String(c.sha || "").slice(0, 7)}\` ${fmtTime(c.commit?.committer?.date || c.commit?.author?.date)} @${c.author?.login || c.commit?.author?.name || "?"}: ${oneLine(c.commit?.message, 120)}`)
-			.join("\n")}`;
+		const line = (c) => `- \`${String(c.sha || "").slice(0, 7)}\` ${fmtTime(c.commit?.committer?.date || c.commit?.author?.date)} @${c.author?.login || c.commit?.author?.name || "?"}: ${oneLine(c.commit?.message, 120)}`;
+		// The PR commits endpoint stops at the 250 *oldest* commits: past that, the tail we hold is not the latest.
+		commitsBlock = (pr.commits || 0) > 250
+			? `## Commits ${Math.max(1, commitCount - commits.length + 1)}–${commitCount} of ${pr.commits} (GitHub's PR API lists only the first 250; newer commits are not shown)\nHead commit: \`${String(pr.head?.sha || "?").slice(0, 7)}\` · full list: ${pr.html_url}/commits\n${shown.map(line).join("\n")}`
+			: `## Latest commits (newest first, ${shown.length} of ${pr.commits})\n${shown.map(line).join("\n")}`;
 	} else if (commitCount && commits === null) {
 		commitsBlock = `## Latest commits\n(skipped: GitHub API quota low${resetLabel(ctx.authKind)})`;
 	}

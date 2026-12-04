@@ -3,7 +3,7 @@
 // stdout carries protocol messages only — all diagnostics go to stderr.
 import core from "./core.mjs";
 
-const { AGENT_TOOLS, ToolInputError } = core;
+const { AGENT_TOOLS, ToolInputError, isTruthy, readEnv } = core;
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 export const SERVER_NAME = "oh-my-search";
@@ -24,7 +24,7 @@ export function buildInstructions(tools) {
 	const lines = [];
 	for (const t of tools) {
 		for (const g of t.promptGuidelines || []) {
-			lines.push(`- ${g.replace("run `oms providers` once", "run `oms providers` (or `npx -y @oh-my-search/cli providers`) once")}`);
+			lines.push(`- ${g.replace("run `oms providers` once", "run `oms providers` (or `npx -y github:mameikagou/oh-my-search providers`) once")}`);
 		}
 	}
 	return lines.join("\n");
@@ -57,8 +57,19 @@ function rpcError(id, code, message, data) {
  * options: { version, tools (default: core AGENT_TOOLS), enabledTools (names|null), send(message), log(text) }
  * Returns { handleLine(line): Promise<void>, idle(): Promise<void>, abortAll() }.
  */
+/** JSON-RPC: an id we cannot echo faithfully (object, array, boolean, null) is answered with id null. */
+function validId(id) {
+	return typeof id === "string" || (typeof id === "number" && Number.isFinite(id)) ? id : null;
+}
+
+/** MCP clients run with whatever the agent asks for, so private-network fetches are opt-in (OMS_ALLOW_PRIVATE_NETWORK=1). */
+export function allowPrivateNetworkFromEnv(env = process.env) {
+	return isTruthy(readEnv("ALLOW_PRIVATE_NETWORK", env));
+}
+
 export function createMcpServer(options = {}) {
 	const version = options.version || "0.0.0";
+	const allowPrivateNetwork = options.allowPrivateNetwork ?? allowPrivateNetworkFromEnv();
 	const send = options.send || (() => {});
 	const log = options.log || (() => {});
 	const allTools = options.tools || AGENT_TOOLS;
@@ -105,7 +116,7 @@ export function createMcpServer(options = {}) {
 					}
 				: undefined;
 		try {
-			const { text } = await tool.run(args, { signal: controller.signal, onProgress });
+			const { text } = await tool.run(args, { signal: controller.signal, onProgress, allowPrivateNetwork });
 			if (controller.signal.aborted) return null;
 			return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: false } };
 		} catch (err) {
@@ -121,7 +132,7 @@ export function createMcpServer(options = {}) {
 	/** Handle one decoded message; returns the response object, or null when none is due. */
 	async function handleMessage(msg) {
 		if (!msg || typeof msg !== "object" || Array.isArray(msg) || msg.jsonrpc !== "2.0") {
-			return rpcError(msg?.id, -32600, "Invalid Request");
+			return rpcError(validId(msg?.id), -32600, "Invalid Request");
 		}
 		const { method, params } = msg;
 		// MCP: request ids must be a string or integer, never null. `"id": null` with a method is an invalid request
@@ -132,7 +143,7 @@ export function createMcpServer(options = {}) {
 		const isRequest = Object.hasOwn(msg, "id") && msg.id !== null && msg.id !== undefined;
 		if (typeof method !== "string") {
 			// A response to something we sent (we send no requests) — ignore.
-			return isRequest && !("result" in msg || "error" in msg) ? rpcError(msg.id, -32600, "Invalid Request") : null;
+			return isRequest && !("result" in msg || "error" in msg) ? rpcError(validId(msg.id), -32600, "Invalid Request") : null;
 		}
 		if (!isRequest) {
 			if (method === "notifications/cancelled") {
@@ -248,10 +259,18 @@ export function serveStdio(options = {}) {
 			log(`[${SERVER_NAME}-mcp] stdout closed: ${err?.message || err}`);
 		}
 	};
+	const server = createMcpServer({
+		version: options.version,
+		enabledTools: options.enabledTools,
+		allowPrivateNetwork: options.allowPrivateNetwork,
+		send,
+		log,
+	});
+	// The client went away: nobody can read further answers, so stop the work in flight too.
 	output.on?.("error", () => {
 		closed = true;
+		server.abortAll();
 	});
-	const server = createMcpServer({ version: options.version, enabledTools: options.enabledTools, send, log });
 
 	let buffer = "";
 	input.setEncoding?.("utf8");

@@ -131,7 +131,7 @@ const VERTICAL_ROUTES = [
 	{ domain: "news.ycombinator.com", provider: "hn" },
 	{ domain: "github.com", provider: "github" },
 	{ domain: "arxiv.org", provider: "arxiv" },
-	{ domain: "wikipedia.org", provider: "wikipedia" },
+	{ domain: "wikipedia.org", provider: "wikipedia", subdomains: true },
 ];
 
 export function normalizeHost(raw) {
@@ -243,6 +243,34 @@ export function urlMatchesPathFilter(url, filter) {
 }
 
 /** True when `url`'s host matches any domain in `domains` (subdomains included). */
+/** Mobile Wikipedia hosts (`en.m.wikipedia.org`) are the same site as their desktop host. */
+function canonicalSiteHost(host) {
+	return normalizeHost(host).replace(/^([a-z0-9-]+\.)?m\.(wikipedia\.org|wiktionary\.org|wikimedia\.org)$/, "$1$2");
+}
+
+const X_MIRROR_HOST_RE = /^(?:x\.latent\.space|xcancel\.com|fixupx\.com|fixvx\.com|fxtwitter\.com|vxtwitter\.com|nitter\.[a-z0-9.-]+)$/i;
+const X_CANONICAL_HOST_RE = /^(?:(?:m|mobile)\.)?(?:x|twitter)\.com$/i;
+
+/**
+ * Local enforcement of positive `site:` / `--domain` targets: providers treat the operator as a hint
+ * (semantic engines ignore it, some drop it on long queries), so off-site hits are removed here.
+ * X/Twitter targets accept both x.com and twitter.com (since status URLs canonicalize to x.com) plus known
+ * read-only mirrors; mobile Wikipedia hosts match desktop ones.
+ */
+export function urlMatchesTargetDomains(url, domains) {
+	if (!domains?.length) return true;
+	let host = "";
+	try {
+		host = new URL(String(url || "").trim()).hostname;
+	} catch {
+		return false;
+	}
+	const h = canonicalSiteHost(host);
+	if (domains.some((d) => matchesDomain(h, canonicalSiteHost(d)))) return true;
+	const wantsX = domains.some((d) => X_CANONICAL_HOST_RE.test(normalizeHost(d)));
+	return wantsX && (X_CANONICAL_HOST_RE.test(h) || X_MIRROR_HOST_RE.test(h));
+}
+
 export function urlMatchesAnyDomain(url, domains) {
 	if (!domains?.length) return false;
 	let host = "";
@@ -266,7 +294,10 @@ export function resolveVerticalRoute(domains) {
 	let allMatched = true;
 
 	for (const host of domains) {
-		const route = VERTICAL_ROUTES.find((r) => matchesDomain(host, r.domain));
+		// Exact host only: docs.github.com / gist.github.com are not what the GitHub search API indexes.
+		// Wikipedia is the exception (every language edition is a subdomain: zh.wikipedia.org, en.m.wikipedia.org).
+		const h = normalizeHost(host);
+		const route = VERTICAL_ROUTES.find((r) => (r.subdomains ? matchesDomain(h, r.domain) : h === r.domain));
 		if (route) {
 			if (!matchedProviders.includes(route.provider)) {
 				matchedProviders.push(route.provider);

@@ -20,7 +20,7 @@ oms providers                        # active providers, quotas, env var names, 
 oms update --check                   # check for newer releases on GitHub
 ```
 
-Flags and settings live in the CLI, not here — don't guess them from memory: **`oms --help`** (overview) → **`oms <command> --help`** (that command's flags) → **`oms help config`** (every env var, config key, quota and signup link). For MCP clients, use the decoupled **`oh-my-search-mcp`** (`@oh-my-search/mcp`) stdio server.
+Flags and settings live in the CLI, not here — don't guess them from memory: **`oms --help`** (overview) → **`oms <command> --help`** (that command's flags) → **`oms help config`** (every env var, config key, quota and signup link). For MCP clients, use the decoupled **`oh-my-search-mcp`** stdio server (`npx -y --package github:mameikagou/oh-my-search oh-my-search-mcp`; refuses private-network URLs by default unless `OMS_ALLOW_PRIVATE_NETWORK=1`).
 
 ## Principles
 

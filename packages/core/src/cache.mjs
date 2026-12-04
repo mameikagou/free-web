@@ -59,18 +59,33 @@ export function createStore(options = {}) {
 	const now = options.now || (() => Date.now());
 	const dirOverride = options.dir;
 
-	const memory = new Map(); // key -> { storedAt, value, bytes }
+	const memory = new Map(); // key -> { storedAt, value, bytes, ttlMs?, memoryOnly? }
+	let memoryBytes = 0;
 	const inflight = new Map(); // key -> Promise
 
 	const dir = () => dirOverride || path.join(getCacheDir(), namespace);
 	const fileFor = (key) => path.join(dir(), `${sha256(key)}.json`);
 	const disabled = () => options.disabled === true || isCacheDisabledByEnv();
 
+	// An entry stored "in the future" (clock moved backwards, or a file from another machine) is not trusted for
+	// longer than a minute of skew: otherwise it would stay fresh for the whole skew plus the TTL.
+	const isExpired = (storedAt, entryTtl) => {
+		const age = now() - storedAt;
+		return age < -60_000 || age > (entryTtl ?? ttlMs);
+	};
+
+	function memoryDelete(key) {
+		const old = memory.get(key);
+		if (!old) return;
+		memoryBytes -= old.bytes || 0;
+		memory.delete(key);
+	}
+
 	function memoryGet(key) {
 		const hit = memory.get(key);
 		if (!hit) return null;
-		if (now() - hit.storedAt > (hit.ttlMs ?? ttlMs)) {
-			memory.delete(key);
+		if (isExpired(hit.storedAt, hit.ttlMs)) {
+			memoryDelete(key);
 			return null;
 		}
 		// LRU touch
@@ -80,10 +95,12 @@ export function createStore(options = {}) {
 	}
 
 	function memorySet(key, record) {
-		memory.delete(key);
+		memoryDelete(key);
 		memory.set(key, record);
-		while (memory.size > maxEntries) {
-			memory.delete(memory.keys().next().value);
+		memoryBytes += record.bytes || 0;
+		// Same entry-count and byte budget as the disk tier, so a long-lived MCP/Pi process can't grow without bound.
+		while (memory.size > maxEntries || (memoryBytes > maxTotalBytes && memory.size > 1)) {
+			memoryDelete(memory.keys().next().value);
 		}
 	}
 
@@ -91,7 +108,7 @@ export function createStore(options = {}) {
 		try {
 			const raw = JSON.parse(fs.readFileSync(fileFor(key), "utf8"));
 			if (!raw || raw.key !== key || typeof raw.storedAt !== "number") return null;
-			if (now() - raw.storedAt > (raw.ttlMs ?? ttlMs)) return null;
+			if (isExpired(raw.storedAt, raw.ttlMs)) return null;
 			return raw;
 		} catch {
 			return null;
@@ -151,16 +168,19 @@ export function createStore(options = {}) {
 
 	return {
 		ttlMs,
-		/** @returns {{ value: any, storedAt: number } | null} */
+		/**
+		 * @returns {{ value: any, storedAt: number, ttlMs: number, memoryOnly: boolean } | null} ttlMs is this entry's
+		 *   lifetime and memoryOnly tells whether it was stored with disk=false, so a rewrite can keep the same policy.
+		 */
 		get(key) {
 			if (disabled()) return null;
 			const mem = memoryGet(key);
-			if (mem) return { value: mem.value, storedAt: mem.storedAt };
+			if (mem) return { value: mem.value, storedAt: mem.storedAt, ttlMs: mem.ttlMs ?? ttlMs, memoryOnly: Boolean(mem.memoryOnly) };
 			const disk = diskGet(key);
 			if (disk) {
 				const bytes = Buffer.byteLength(JSON.stringify(disk.value));
 				memorySet(key, { storedAt: disk.storedAt, value: disk.value, bytes, ttlMs: disk.ttlMs });
-				return { value: disk.value, storedAt: disk.storedAt };
+				return { value: disk.value, storedAt: disk.storedAt, ttlMs: disk.ttlMs ?? ttlMs, memoryOnly: false };
 			}
 			return null;
 		},
@@ -177,12 +197,12 @@ export function createStore(options = {}) {
 			const json = JSON.stringify({ v: 1, key, storedAt, ...(entryTtl !== undefined ? { ttlMs: entryTtl } : {}), value });
 			const bytes = Buffer.byteLength(json);
 			if (bytes > maxEntryBytes) return false;
-			memorySet(key, { storedAt, value, bytes, ttlMs: entryTtl });
+			memorySet(key, { storedAt, value, bytes, ttlMs: entryTtl, memoryOnly: opts.disk === false });
 			if (opts.disk !== false) diskSet(key, { json });
 			return true;
 		},
 		delete(key) {
-			memory.delete(key);
+			memoryDelete(key);
 			try { fs.unlinkSync(fileFor(key)); } catch {}
 		},
 		/** Share one in-flight promise per key across concurrent callers. */
@@ -197,6 +217,7 @@ export function createStore(options = {}) {
 		},
 		clearMemory() {
 			memory.clear();
+			memoryBytes = 0;
 		},
 		_dir: dir,
 	};

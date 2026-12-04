@@ -36,7 +36,8 @@ export function truncateCodePoints(text, max) {
  */
 export function buildDeepseekQuery(query, { domains, excludeDomains, recency } = {}) {
 	const ops = [];
-	if (domains?.length) ops.push(domains.map((d) => `site:${d}`).join(" OR "));
+	if (domains?.length === 1) ops.push(`site:${domains[0]}`);
+	else if (domains?.length) ops.push(`(${domains.map((d) => `site:${d}`).join(" OR ")})`);
 	for (const d of excludeDomains || []) ops.push(`-site:${d}`);
 	const after = recency ? recencyToIsoDate(recency) : undefined;
 	if (after) ops.push(`after:${after}`);

@@ -104,7 +104,9 @@ oms update --check
 
 `@oh-my-search/mcp` is a standalone, zero-dependency Stdio MCP server (`JSON-RPC 2.0` over NDJSON) exposing `web_search` and `fetch_content` with cancellation (`notifications/cancelled`) and optional `--tools search,fetch` filtering.
 
-Add it to **Claude Code**, **Cursor**, **Windsurf**, **Codex**, or any MCP client:
+Private-network URLs (`localhost`, LAN, cloud metadata) are refused by `fetch_content` in MCP mode by default; set `OMS_ALLOW_PRIVATE_NETWORK=1` if you intentionally want MCP clients to read internal hosts.
+
+Add it to **Claude Code**, **Cursor**, **Windsurf**, **Codex**, or any MCP client (after `npm i -g github:mameikagou/oh-my-search`):
 
 ```json
 {
@@ -116,7 +118,20 @@ Add it to **Claude Code**, **Cursor**, **Windsurf**, **Codex**, or any MCP clien
 }
 ```
 
-Or run directly from a local clone without global install:
+Or run zero-install via `npx` directly from GitHub:
+
+```json
+{
+  "mcpServers": {
+    "oh-my-search": {
+      "command": "npx",
+      "args": ["-y", "--package", "github:mameikagou/oh-my-search", "oh-my-search-mcp"]
+    }
+  }
+}
+```
+
+Or point directly at a local clone:
 
 ```json
 {
@@ -144,7 +159,7 @@ Or run directly from a local clone without global install:
 | --- | --- | --- | --- |
 | `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API (`search`, `fetchPage`, `runWebSearch`, `runFetchContent`) | Search routing, quorum merge, BM25 `--objective`, cache, ETag, 16 providers. Zero CLI, zero MCP. |
 | `@oh-my-search/cli` | [`packages/cli`](packages/cli) | `oh-my-search`, `oms` | Argument parser, two-level `--help`, terminal formatting, `update [--check]`. Zero MCP imports. |
-| `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp`, `oms-mcp` | Standalone Stdio MCP server (`web_search`, `fetch_content`). Zero CLI imports. |
+| `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp` (root also links `oms-mcp`) | Standalone Stdio MCP server (`web_search`, `fetch_content`). Zero CLI imports. |
 | Pi Extension | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | Native Pi agent tool adapter over core. |
 
 ---

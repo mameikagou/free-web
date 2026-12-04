@@ -55,14 +55,16 @@ function loadSession(endpointUrl) {
 }
 
 function saveSession(endpointUrl, sessionId) {
-	const data = loadState();
-	const sessions = { ...(data.sessions || {}) };
-	if (sessionId) {
-		sessions[endpointUrl] = { sessionId, createdAt: Date.now() };
-	} else {
-		delete sessions[endpointUrl];
-	}
-	saveState({ sessions });
+	// Read-modify-write inside the locked update so concurrent processes don't drop each other's sessions.
+	updateJsonFile(statePath(), (current) => {
+		const sessions = { ...(current.sessions || {}) };
+		if (sessionId) {
+			sessions[endpointUrl] = { sessionId, createdAt: Date.now() };
+		} else {
+			delete sessions[endpointUrl];
+		}
+		return { ...current, sessions };
+	});
 }
 
 function mcpHeaders(config, sessionId) {

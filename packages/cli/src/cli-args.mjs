@@ -13,6 +13,7 @@ export const SEARCH_SPEC = {
 	valueFlags: ["-n", "--num", "--provider", "--domain", "--exclude-domain", "--recency", "--max-snippet"],
 	boolFlags: ["--json"],
 	integerFlags: ["-n", "--num", "--max-snippet"],
+	listFlags: ["--domain", "--exclude-domain"],
 	// Value-driven short aliases: in lenient mode they only count as flags when the value is valid
 	// (`-p exa`, `-r week`), so `mkdir -p foo`, `ssh -p 22`, `grep -r foo` stay query text.
 	shortAliases: { "-p": "--provider", "-r": "--recency" },
@@ -105,7 +106,9 @@ export function parseArgs(argv, spec, options = {}) {
 		result.help = true;
 		return result;
 	}
-	if (argv.length === 1 && VERSION_FLAGS.has(argv[0])) {
+	// Subcommands have no version flag of their own (`oms update -v` must not run an update);
+	// only specs that opt in (allowVersion) report it.
+	if (spec.allowVersion && argv.length === 1 && VERSION_FLAGS.has(argv[0])) {
 		result.version = true;
 		return result;
 	}
@@ -114,6 +117,12 @@ export function parseArgs(argv, spec, options = {}) {
 		result.error = msg;
 		return result;
 	};
+	// Repeatable list flags (--domain a --domain b) accumulate as a comma list instead of overwriting.
+	const listFlags = new Set(spec.listFlags || []);
+	const setValue = (k, v) => {
+		flags[k] = listFlags.has(k) && flags[k] ? `${flags[k]},${v}` : v;
+	};
+	const BOOL_VALUES = { true: true, "1": true, yes: true, false: false, "0": false, no: false };
 	const aliases = spec.shortAliases || {};
 	const accept = { ...DEFAULT_ACCEPT, ...(options.accept || {}) };
 	const keptShort = (token, why) =>
@@ -138,9 +147,18 @@ export function parseArgs(argv, spec, options = {}) {
 			const k = arg.slice(0, eq);
 			const v = arg.slice(eq + 1);
 			if (valueFlags.has(k) && !(integerFlags.has(k) && spec.lenient && !/^\d+$/.test(v))) {
-				flags[k] = v;
+				// `--provider=` with nothing after it is a typo, not a request for the default.
+				if (!v.trim()) return fail(`Missing value for ${k}`);
+				setValue(k, v);
 				continue;
 			}
+			// --json=true / --raw=false style booleans.
+			if (boolFlags.has(k) && Object.hasOwn(BOOL_VALUES, v.toLowerCase())) {
+				if (BOOL_VALUES[v.toLowerCase()]) flags[k] = true;
+				else delete flags[k];
+				continue;
+			}
+			if (boolFlags.has(k) && !spec.lenient) return fail(`Invalid value for ${k}: ${v} (use true or false)`);
 			if (!spec.lenient) {
 				const hint = suggestFlag(arg, spec);
 				return fail(`Unknown option: ${k}${hint ? ` (did you mean ${hint}?)` : ""}`);
@@ -196,7 +214,8 @@ export function parseArgs(argv, spec, options = {}) {
 				}
 				return fail(`Missing value for ${arg}`);
 			}
-			flags[arg] = String(next);
+			if (!String(next).trim()) return fail(`Missing value for ${arg}`);
+			setValue(arg, String(next));
 			i++;
 			continue;
 		}

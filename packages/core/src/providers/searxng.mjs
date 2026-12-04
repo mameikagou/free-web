@@ -1,4 +1,4 @@
-import { appendExcludeSites, buildDomainQuery, fetchText, normalizeDateTag } from "../http.mjs";
+import { appendExcludeSites, assertHttpUrl, buildDomainQuery, fetchText, normalizeDateTag } from "../http.mjs";
 
 export function parseSearxngResponse(parsed) {
 	return (parsed?.results || [])
@@ -26,6 +26,8 @@ export async function searchSearxng(query, opts) {
 	}
 
 	// Relative "search" keeps a sub-path instance (https://host/searx/ → /searx/search); "/search" would drop it.
+	// Only http(s) instances; credentials are allowed here because they are moved into a header below.
+	assertHttpUrl(endpoint, { allowCredentials: true });
 	const url = new URL("search", endpoint.endsWith("/") ? endpoint : `${endpoint}/`);
 	// fetch() refuses URLs with embedded credentials and echoes the URL (password included) in its error:
 	// move `user:pass@` into a Basic auth header instead.

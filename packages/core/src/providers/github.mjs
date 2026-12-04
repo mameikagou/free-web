@@ -4,8 +4,9 @@ import { resolveGithubToken } from "./github-fetch.mjs";
 const GH_REPOS_URL = "https://api.github.com/search/repositories";
 const GH_ISSUES_URL = "https://api.github.com/search/issues";
 
-function extractGithubRepoScope(rawQuery) {
-	const m = String(rawQuery || "").match(/site:(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
+export function extractGithubRepoScope(rawQuery) {
+	// Only a positive `site:` scopes the search; `-site:github.com/o/r` is an exclusion and must not become `repo:o/r`.
+	const m = String(rawQuery || "").match(/(?:^|[\s(（])site:(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
 	if (!m) return null;
 	const candidate = m[1].replace(/\/+$/, "");
 	const [owner, repo] = candidate.split("/");
@@ -85,7 +86,11 @@ async function fetchGithubSearch(endpoint, q, perPage, config, signal, token) {
 		timeoutMs: 10000,
 		signal,
 	});
-	if (response.status === 403 || response.status === 429) {
+	const rateLimited =
+		response.status === 429 ||
+		(response.status === 403 &&
+			(response.headers.get("x-ratelimit-remaining") === "0" || /rate limit/i.test(body)));
+	if (rateLimited) {
 		throw new Error("GitHub search rate limit reached (set GITHUB_TOKEN, or OMS_GITHUB_USE_GH_CLI=1 to reuse a gh login, for 30 req/min)");
 	}
 	if (!response.ok) {

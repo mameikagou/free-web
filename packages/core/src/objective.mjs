@@ -226,7 +226,7 @@ export function extractByObjective(markdown, objective, { maxChars = 12000 } = {
 		return { applied: false, content: "", matchedBlocks: 0, totalBlocks, note: "objective has no searchable words" };
 	}
 	const scores = scoreBlocksBm25(blocks, objective);
-	const best = Math.max(...scores);
+	const best = scores.reduce((m, v) => (v > m ? v : m), Number.NEGATIVE_INFINITY); // no spread: 200k+ blocks would overflow the stack
 	if (!(best > 0)) {
 		return { applied: false, content: "", matchedBlocks: 0, totalBlocks, note: "no passage matched the objective" };
 	}

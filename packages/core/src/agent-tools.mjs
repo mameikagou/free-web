@@ -3,6 +3,7 @@
 // No protocol code here — frontends only adapt the { text, details } result to their transport.
 
 import { formatPageFooter } from "./content.mjs";
+import { normalizeRecency } from "./http.mjs";
 import { fetchPage, search } from "./index.mjs";
 
 const MAX_QUERIES = 4;
@@ -139,6 +140,11 @@ export const FETCH_CONTENT_TOOL = {
 /** Errors meant for the calling model (bad arguments, every source failed). */
 export class ToolInputError extends Error {}
 
+/** Only forward an explicit setting, so injected test doubles and the core default (allow) stay untouched. */
+function privateNetworkOpt(allow) {
+	return allow === undefined ? {} : { allowPrivateNetwork: Boolean(allow) };
+}
+
 function clampOutput(text, maxChars) {
 	const s = String(text || "");
 	if (s.length <= maxChars) return s;
@@ -224,6 +230,7 @@ export function formatSearchResultForTool(res) {
 export function formatFetchedPageForTool(r) {
 	const head = [`# ${r.title}`, `URL: ${r.finalUrl}`, `Source: ${r.source}${r.cached ? " (cached)" : ""}`];
 	if (r.publishedAt) head.push(`Published: ${r.publishedAt}`);
+	else if (r.updatedAt) head.push(`Updated: ${r.updatedAt}`);
 	for (const w of r.warnings || []) head.push(`Warning: ${w}`);
 	if (r.fallbacks?.length) head.push(`Fallbacks: ${r.fallbacks.join(" | ")}`);
 	if (r.lineRange) head.push(`Lines: ${r.lineRange.from}–${r.lineRange.to} of ${r.lineRange.totalLines}`);
@@ -240,7 +247,7 @@ export function formatFetchedPageForTool(r) {
  * web_search implementation. params follow WEB_SEARCH_TOOL.inputSchema.
  * @returns {Promise<{ text: string, details: object }>}
  */
-export async function runWebSearch(params = {}, { signal, onProgress, deps = {} } = {}) {
+export async function runWebSearch(params = {}, { signal, onProgress, deps = {}, allowPrivateNetwork } = {}) {
 	const doSearch = deps.search || search;
 	const doFetch = deps.fetchPage || fetchPage;
 	const queries = uniqueStrings(params.query, params.queries).slice(0, MAX_QUERIES);
@@ -249,7 +256,12 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {} 
 	const filters = uniqueStrings(params.domainFilter);
 	const domains = filters.filter((d) => !d.startsWith("-"));
 	const excludeDomains = filters.filter((d) => d.startsWith("-")).map((d) => d.replace(/^-+/, ""));
-	const recency = typeof params.recencyFilter === "string" ? params.recencyFilter.toLowerCase() : undefined;
+	let recency;
+	try {
+		recency = normalizeRecency(params.recencyFilter);
+	} catch (err) {
+		throw new ToolInputError(`recencyFilter: ${err.message}`);
+	}
 	const num = typeof params.numResults === "number" ? params.numResults : undefined;
 
 	onProgress?.(`Searching ${queries.length} quer${queries.length === 1 ? "y" : "ies"} via oh-my-search...`);
@@ -287,13 +299,16 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {} 
 			0,
 			INCLUDE_CONTENT_URLS,
 		);
-		const pages = await Promise.allSettled(topUrls.map((u) => doFetch(u, { maxChars: INCLUDE_CONTENT_CHARS, signal })));
-		for (const p of pages) {
-			if (p.status !== "fulfilled") continue;
+		const pages = await Promise.allSettled(
+			topUrls.map((u) => doFetch(u, { maxChars: INCLUDE_CONTENT_CHARS, signal, ...privateNetworkOpt(allowPrivateNetwork) })),
+		);
+		pages.forEach((p, idx) => {
+			if (p.status !== "fulfilled") return;
 			const v = p.value;
-			const more = v.hasMore ? `\n\n[more: fetch_content url=${v.finalUrl} offset=${v.nextOffset}]` : "";
+			// Page with the URL that was fetched: the cache is keyed by it, not by the (unverified) redirect target.
+			const more = v.hasMore ? `\n\n[more: fetch_content url=${topUrls[idx]} offset=${v.nextOffset}]` : "";
 			sections.push(`---\n### Fetched: ${v.title}\nURL: ${v.finalUrl} (via ${v.source})\n\n${v.content}${more}`);
-		}
+		});
 	}
 
 	return {
@@ -308,7 +323,7 @@ export async function runWebSearch(params = {}, { signal, onProgress, deps = {} 
  * fetch_content implementation. params follow FETCH_CONTENT_TOOL.inputSchema.
  * @returns {Promise<{ text: string, details: object }>}
  */
-export async function runFetchContent(params = {}, { signal, onProgress, deps = {} } = {}) {
+export async function runFetchContent(params = {}, { signal, onProgress, deps = {}, allowPrivateNetwork } = {}) {
 	const doFetch = deps.fetchPage || fetchPage;
 	const requested = uniqueStrings(params.url, params.urls);
 	const urls = requested.slice(0, MAX_URLS);
@@ -326,7 +341,7 @@ export async function runFetchContent(params = {}, { signal, onProgress, deps = 
 
 	onProgress?.(`Fetching ${urls.length} URL(s) via oh-my-search...`);
 	const settled = await Promise.allSettled(
-		urls.map((u) => doFetch(u, { provider, maxChars: perPageCap, offset, objective, raw, noCache, signal })),
+		urls.map((u) => doFetch(u, { provider, maxChars: perPageCap, offset, objective, raw, noCache, signal, ...privateNetworkOpt(allowPrivateNetwork) })),
 	);
 	signal?.throwIfAborted();
 

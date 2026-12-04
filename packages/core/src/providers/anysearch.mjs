@@ -105,10 +105,11 @@ export function extractAnysearchDate(item) {
 	const text = `${item?.content || ""} ${item?.snippet || ""}`;
 	const m = text.match(/\bdate:\s*(?:(\d{4}-\d{2}-\d{2})|([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4}))/i);
 	if (!m) return "";
-	if (m[1]) return m[1];
+	if (m[1]) return normalizeDateTag(m[1]);
 	const mm = MONTH_MAP[m[2].toLowerCase()];
 	if (!mm) return "";
-	return `${m[4]}-${mm}-${String(m[3]).padStart(2, "0")}`;
+	// normalizeDateTag rejects impossible calendar dates (Feb 31, month 13).
+	return normalizeDateTag(`${m[4]}-${mm}-${String(m[3]).padStart(2, "0")}`);
 }
 
 export function filterAnysearchByDomains(hits, domains) {

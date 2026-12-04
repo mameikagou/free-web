@@ -68,7 +68,8 @@ export function sliceContent(text, offset = 0, maxChars = 12000) {
 	if (end < total) {
 		end = findSoftBreak(doc, start, end, Math.max(80, Math.floor(size * 0.1)));
 		end = snapEndToCodePoint(doc, end);
-		if (end <= start) end = Math.min(total, start + size);
+		// Always make progress by at least one whole code point (maxChars 1 on an emoji must not loop forever).
+		if (end <= start) end = Math.min(total, start + Math.max(size, String.fromCodePoint(doc.codePointAt(start)).length));
 	}
 	const hasMore = end < total;
 	return {

@@ -104,7 +104,9 @@ oms update --check
 
 `@oh-my-search/mcp` 是完全独立、零依赖的 Stdio MCP Server（标准 NDJSON JSON-RPC 2.0），暴露 `web_search` 与 `fetch_content` 两个工具，支持 `notifications/cancelled` 请求取消与 `--tools search,fetch` 过滤。
 
-在 **Claude Code**、**Cursor**、**Windsurf**、**Codex** 或任意 MCP 客户端里直接贴入：
+MCP 模式下 `fetch_content` 默认拦截内网/本机/云元数据地址（SSRF 防护）；如需抓取内网页面，显式配置 `OMS_ALLOW_PRIVATE_NETWORK=1` 放行。
+
+全局安装（`npm i -g github:mameikagou/oh-my-search`）后，在 **Claude Code**、**Cursor**、**Windsurf**、**Codex** 或任意 MCP 客户端里直接贴入：
 
 ```json
 {
@@ -116,7 +118,20 @@ oms update --check
 }
 ```
 
-也可以直接指向本地克隆仓库（免全局安装）：
+也可以直接用 `npx` 从 GitHub 免安装启动：
+
+```json
+{
+  "mcpServers": {
+    "oh-my-search": {
+      "command": "npx",
+      "args": ["-y", "--package", "github:mameikagou/oh-my-search", "oh-my-search-mcp"]
+    }
+  }
+}
+```
+
+或直接指向本地克隆仓库：
 
 ```json
 {
@@ -144,7 +159,7 @@ oms update --check
 | --- | --- | --- | --- |
 | `@oh-my-search/core` | [`packages/core`](packages/core) | ESM API（`search`、`fetchPage`、`runWebSearch`、`runFetchContent`） | 垂直路由、多源融合、本地 BM25、缓存、ETag、16 个数据源。零 CLI、零 MCP。 |
 | `@oh-my-search/cli` | [`packages/cli`](packages/cli) | `oh-my-search`、`oms` | 参数解析、两级 `--help`、终端输出、`update [--check]`。不引入任何 MCP 模块。 |
-| `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp`、`oms-mcp` | 独立零依赖 Stdio MCP Server（`web_search`、`fetch_content`）。不引入任何 CLI 模块。 |
+| `@oh-my-search/mcp` | [`packages/mcp`](packages/mcp) | `oh-my-search-mcp`（根包同时注册 `oms-mcp`） | 独立零依赖 Stdio MCP Server（`web_search`、`fetch_content`）。不引入任何 CLI 模块。 |
 | Pi 扩展 | [`integrations/pi`](integrations/pi) | `oh-my-search.ts` | 基于 core 的 Pi 原生工具适配。 |
 
 ---

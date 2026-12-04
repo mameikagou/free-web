@@ -6,8 +6,8 @@ import {
 } from "./config.mjs";
 import { canonicalCacheUrl, getPageStore, isCacheDisabledByEnv } from "./cache.mjs";
 import { parseLineAnchor, sliceContent, sliceLines } from "./content.mjs";
-import { cleanSnippet, htmlToMarkdown, isBlockedOrThinContent, looksLikeChallengePage } from "./html.mjs";
-import { assertHttpUrl, fetchText, USER_AGENT } from "./http.mjs";
+import { cleanSnippet, cleanTitle, htmlToMarkdown, isBlockedOrThinContent, looksLikeChallengePage } from "./html.mjs";
+import { assertHttpUrl, assertPublicUrl, fetchText, isHttpUrl, normalizeRecency, redactUrlCredentials, USER_AGENT } from "./http.mjs";
 import { describeCooldown, providerCooldown, recordProviderCut, recordProviderFailure, recordProviderSuccess } from "./health.mjs";
 import { applyRecencyCutoff, isShellText, mergeMultiHits, rankHits, runProvidersWithSoftQuorum, SEARCH_BUDGET } from "./merge.mjs";
 import { acceptLanguageFor, detectLocaleRedirect } from "./locale.mjs";
@@ -42,6 +42,7 @@ import {
 	resolveVerticalRoute,
 	urlMatchesAnyDomain,
 	urlMatchesPathFilter,
+	urlMatchesTargetDomains,
 } from "./query.mjs";
 
 const SEARCH_ALIAS_MAP = new Map();
@@ -103,16 +104,19 @@ export function postprocessHits(hits, { domains, excludeDomains, excludePathFilt
 	const targetsX = (domains || []).some((d) => d === "x.com" || d === "twitter.com");
 	const out = [];
 	for (const h of hits || []) {
-		if (!h?.url) continue;
+		// Result URLs come from third parties: anything but http(s) (javascript:, data:, file:) never reaches output.
+		if (!h?.url || !isHttpUrl(h.url)) continue;
 		if (excludeDomains?.length && urlMatchesAnyDomain(h.url, excludeDomains)) continue;
 		if (excludePathFilters?.length && excludePathFilters.some((f) => urlMatchesPathFilter(h.url, f))) continue;
 		if (targetsX && isXNoiseUrl(h.url, domains)) continue;
 		let url = h.url;
 		if (targetsX) url = canonicalizeXStatusUrl(url);
+		// Positive site:/--domain targets are hints upstream; enforce them here (X mirrors and m.wikipedia allowed).
+		if (domains?.length && !urlMatchesTargetDomains(url, domains)) continue;
 		const next = {
 			...h,
 			url,
-			title: cleanSnippet(h.title) || url,
+			title: cleanTitle(h.title) || url,
 			snippet: cleanSnippet(h.snippet),
 		};
 		// The status ID is the authoritative post time; provider dates for tweets are often crawl/index times.
@@ -149,7 +153,14 @@ export async function search(query, options = {}) {
 	const defaultNum = providerList.length >= 3 ? 10 : providerList.length === 2 ? 8 : 5;
 	const num = Math.max(1, Math.min(20, Number(options.num) || defaultNum));
 	const maxSnippet = Math.max(100, Math.min(2000, Number(options.maxSnippet) || 600));
-	const recency = options.recency ? String(options.recency).toLowerCase() : undefined;
+	const recency = normalizeRecency(options.recency);
+	if (!keywordQuery && !domains?.length) {
+		const err = new Error(
+			"Search query has no search words (only -site: exclusions or operators); add the words to search for, e.g. `rust async -site:csdn.net`",
+		);
+		err.code = "OMS_EMPTY_QUERY"; // input error: CLI exits 2, agent tools report it as bad input
+		throw err;
+	}
 
 	let activeProviders = [...providerList];
 	if (activeProviders.length > 1 && activeProviders.includes("parallel") && isParallelCoolingDown(config)) {
@@ -272,7 +283,13 @@ export async function search(query, options = {}) {
 			for (const name of pool) timings.push({ name, ms: Date.now() - tStart, status: "cut", hits: 0 });
 			return { fulfilled: [], errors: [], timings: [], cancelled: true };
 		});
-	const hasHits = (res) => res.fulfilled.some((r) => r?.hits?.length);
+	// Count hits as they will look after local cleanup: a vertical whose hits are all excluded/off-site
+	// (e.g. `-site:github.com/o/r` against the github vertical) must still fall back to the general pool.
+	const hasHits = (res) =>
+		res.fulfilled.some(
+			(r) =>
+				postprocessHits(r?.hits, { domains, excludeDomains, excludePathFilters: parsedQuery.excludePathFilters }).length > 0,
+		);
 
 	let fulfilled = [];
 	let errors = [];
@@ -395,29 +412,70 @@ export async function search(query, options = {}) {
 	};
 }
 
-async function fetchLocalPage(url, { raw = false, timeoutMs = 10000, signal } = {}) {
+const BINARY_CONTENT_TYPE_RE =
+	/^(?:application\/(?:pdf|octet-stream|zip|gzip|x-(?:tar|7z-compressed|rar-compressed|bzip2)|vnd\.|msword|x-msdownload|wasm)|image\/|audio\/|video\/|font\/)/;
+
+/** A body that is clearly not text (PDF/ZIP magic, any NUL byte, or mostly undecodable bytes). */
+function looksBinaryBody(body) {
+	const head = String(body || "").slice(0, 4096);
+	if (/^\s*%PDF-/.test(head) || head.startsWith("PK\u0003\u0004")) return true;
+	if (!head) return false;
+	if (head.includes("\u0000")) return true;
+	let bad = 0;
+	for (const ch of head) if (ch === "\uFFFD") bad += 1;
+	return bad / head.length > 0.02;
+}
+
+const MAX_REDIRECTS = 8;
+
+/** fetchText that re-checks every redirect hop against the private-network guard (manual redirects). */
+async function fetchTextGuarded(href, init, allowPrivateNetwork) {
+	if (allowPrivateNetwork) return fetchText(href, { ...init, redirect: "follow" });
+	let current = await assertPublicUrl(href);
+	for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+		const res = await fetchText(current, { ...init, redirect: "manual" });
+		const location = res.response.headers.get("location");
+		if (![301, 302, 303, 307, 308].includes(res.response.status) || !location) {
+			// Response.url is empty for manual fetches; keep the URL we actually ended on.
+			return { ...res, finalUrl: current };
+		}
+		current = await assertPublicUrl(new URL(location, current).href);
+	}
+	throw new Error(`too many redirects (>${MAX_REDIRECTS})`);
+}
+
+async function fetchLocalPage(url, { raw = false, timeoutMs = 10000, signal, allowPrivateNetwork = true } = {}) {
 	const href = assertHttpUrl(url);
-	const { response, body, truncated } = await fetchText(href, {
-		method: "GET",
-		headers: {
-			accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8",
-			"accept-language": acceptLanguageFor(href),
-			"user-agent": USER_AGENT,
+	const { response, body, truncated, finalUrl: guardedUrl } = await fetchTextGuarded(
+		href,
+		{
+			method: "GET",
+			headers: {
+				accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8",
+				"accept-language": acceptLanguageFor(href),
+				"user-agent": USER_AGENT,
+			},
+			timeoutMs,
+			signal,
 		},
-		redirect: "follow",
-		timeoutMs,
-		signal,
-	});
+		allowPrivateNetwork,
+	);
 	if (!response.ok) {
 		const challenged = response.headers.get("cf-mitigated") === "challenge" ||
 			([403, 429, 503].includes(response.status) && looksLikeChallengePage("", body));
 		throw new Error(challenged ? `HTTP ${response.status} (bot-check challenge)` : `HTTP ${response.status}`);
 	}
 
-	const finalUrl = response.url || href;
+	const finalUrl = guardedUrl || response.url || href;
 	const contentType = (response.headers.get("content-type") || "").toLowerCase();
+	// PDFs, images, archives …: hand over to readers that convert them instead of caching binary garbage as "text".
+	// Vendor structured text types (`application/vnd.github+json`, `application/vnd.api+json`, `+xml`) stay text.
+	const mime = contentType.split(";")[0].trim();
+	if ((!/\+(?:json|xml|text)$/.test(mime) && BINARY_CONTENT_TYPE_RE.test(mime)) || looksBinaryBody(body)) {
+		throw new Error(`binary content (${mime || "unknown type"}) is not readable locally`);
+	}
 
-	if (raw || contentType.includes("text/plain") || contentType.includes("text/markdown") || contentType.includes("application/json")) {
+	if (raw || contentType.includes("text/plain") || contentType.includes("text/markdown") || /\bjson\b|\+json\b/.test(mime)) {
 		const clean = body.trim();
 		if (!clean) throw new Error("empty response body");
 		return { title: finalUrl, finalUrl, content: clean, source: "local", upstreamTruncated: Boolean(truncated) };
@@ -580,9 +638,9 @@ async function runFetchStep(step, href, args) {
 	return res;
 }
 
-async function dispatchFetchStep(step, href, { config, raw, mode, objective, fetchCap, signal, noCache }) {
+async function dispatchFetchStep(step, href, { config, raw, mode, objective, fetchCap, signal, noCache, allowPrivateNetwork = true }) {
 	if (step === "local") {
-		return fetchLocalPage(href, { raw, timeoutMs: mode === "auto" ? 8000 : 15000, signal });
+		return fetchLocalPage(href, { raw, timeoutMs: mode === "auto" ? 8000 : 15000, signal, allowPrivateNetwork });
 	}
 	if (step === "fxtwitter") return fetchFxTwitter(href, { signal });
 	if (step === "github") return fetchGithub(href, { config, signal });
@@ -625,7 +683,7 @@ function toDocument(res) {
 		upstreamTruncated,
 	};
 	if (cappedByUs) doc.truncatedBy = "oh-my-search";
-	for (const k of ["upstreamTotalChars", "publishedAt", "githubKind", "meta", "private", "apiCalls", "etagHits", "apiRemaining", "authSource"]) {
+	for (const k of ["upstreamTotalChars", "publishedAt", "updatedAt", "githubKind", "meta", "private", "apiCalls", "etagHits", "apiRemaining", "authSource"]) {
 		const v = k === "upstreamTotalChars" ? upstreamTotalChars : res[k];
 		if (v !== undefined && v !== null && v !== "") doc[k] = v;
 	}
@@ -664,6 +722,10 @@ export async function fetchPage(url, options = {}) {
 	}
 
 	const href = assertHttpUrl(url);
+	// allowPrivateNetwork: false (MCP default) refuses loopback/LAN/metadata hosts before the cache is even consulted,
+	// because the on-disk cache is shared with the CLI, which may legitimately read intranet pages.
+	const allowPrivateNetwork = options.allowPrivateNetwork !== false;
+	if (!allowPrivateNetwork) await assertPublicUrl(href);
 	const githubRoute = parseGithubUrl(href);
 	const chain = resolveFetchChain(mode, href, {
 		objective: offset === 0 ? objective : undefined,
@@ -714,8 +776,9 @@ export async function fetchPage(url, options = {}) {
 			}
 			// Upstream gave nothing more: remember that so later pages don't re-request (keeps the original expiry).
 			const exhausted = { ...cachedEntry.value, expansionExhausted: true };
-			const left = store.ttlMs - (Date.now() - cachedEntry.storedAt);
-			if (left > 1000) store.set(cacheKey, exhausted, { disk: !exhausted.private, ttlMs: left });
+			// Same storage policy as the entry it replaces: a degraded memory-only fallback must not get promoted to disk.
+			const left = (cachedEntry.ttlMs ?? store.ttlMs) - (Date.now() - cachedEntry.storedAt);
+			if (left > 1000) store.set(cacheKey, exhausted, { disk: !cachedEntry.memoryOnly && !exhausted.private, ttlMs: left });
 			cachedEntry = { ...cachedEntry, value: exhausted };
 		} catch (err) {
 			if (signal?.aborted) throw err;
@@ -735,7 +798,10 @@ export async function fetchPage(url, options = {}) {
 		});
 	}
 
-	const flightKey = `${cacheKey}|${localObjective ? `obj:${objective}` : "full"}|${bypassRead ? "nc" : "c"}`;
+	// The fetch cap is part of the key: a request paging deep into a long document must not join (and be answered by)
+	// an in-flight first-page fetch that only asks the reader for the default 60k chars.
+	const flightCap = fetchCapFor(offset + maxChars + 1000);
+	const flightKey = `${cacheKey}|${localObjective ? `obj:${objective}` : "full"}|${bypassRead ? "nc" : "c"}|cap:${flightCap}`;
 	const run = async () => {
 		const errors = [];
 		const stepArgs = (step, stepSignal) => ({
@@ -743,9 +809,10 @@ export async function fetchPage(url, options = {}) {
 			raw,
 			mode,
 			objective: OBJECTIVE_STEPS.has(step) && localObjective ? objective : undefined,
-			fetchCap: fetchCapFor(offset + maxChars + 1000),
+			fetchCap: flightCap,
 			signal: stepSignal,
 			noCache: upstreamNoCache,
+			allowPrivateNetwork,
 		});
 		let start = 0;
 		// X posts: fxtwitter is richest but occasionally hangs. Hedge: if it has not answered after HEDGE_DELAY_MS,
@@ -779,10 +846,11 @@ export async function fetchPage(url, options = {}) {
 				return { doc, cached: false, errors };
 			} catch (err) {
 				if (signal?.aborted) throw signal.reason ?? err;
+				if (err?.code === "OMS_PRIVATE_NETWORK") throw err;
 				errors.push(`${step}: ${err?.message || err}`);
 			}
 		}
-		throw new Error(`All fetch providers failed: ${errors.join(" | ")}`);
+		throw new Error(redactUrlCredentials(`All fetch providers failed: ${errors.join(" | ")}`));
 	};
 	// Callers with their own abort signal don't share in-flight work (one caller's cancel must not fail another).
 	const { doc, cached, cacheAgeMs, errors } = signal ? await run() : await store.coalesce(flightKey, run);
@@ -872,7 +940,7 @@ function buildView(doc, { offset, maxChars, cached, cacheAgeMs, objective, href,
 	if (lineRange) out.lineRange = lineRange;
 	const warnings = [localeRedirectWarning(doc, href), ...extraWarnings].filter(Boolean);
 	if (warnings.length) out.warnings = warnings;
-	for (const k of ["publishedAt", "githubKind", "meta", "private", "apiCalls", "etagHits", "apiRemaining", "authSource"]) {
+	for (const k of ["publishedAt", "updatedAt", "githubKind", "meta", "private", "apiCalls", "etagHits", "apiRemaining", "authSource"]) {
 		if (doc[k] !== undefined) out[k] = doc[k];
 	}
 	return out;

@@ -680,7 +680,7 @@ test("DeepSeek query building: ≤128 code points, native operators, no split su
 	const q = buildDeepseekQuery(`${"最新动态😀".repeat(60)}`, { domains: ["a.com", "b.org"], excludeDomains: ["csdn.net"], recency: "week" });
 	assert.ok(Array.from(q).length <= DEEPSEEK_MAX_QUERY_CHARS);
 	assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(q));
-	assert.match(q, /site:a\.com OR site:b\.org -site:csdn\.net after:\d{4}-\d{2}-\d{2}$/);
+	assert.match(q, /\(site:a\.com OR site:b\.org\) -site:csdn\.net after:\d{4}-\d{2}-\d{2}$/);
 	assert.equal(buildDeepseekQuery("plain"), "plain");
 });
 

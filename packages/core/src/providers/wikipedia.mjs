@@ -1,23 +1,20 @@
+import { decodeHtmlEntities } from "../html.mjs";
 import { fetchText, normalizeDateTag } from "../http.mjs";
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
-function detectWikiLang(query, domains) {
+export function detectWikiLang(query, domains) {
 	for (const d of domains || []) {
-		const m = String(d || "").toLowerCase().match(/^([a-z]{2,3})\.wikipedia\.org$/);
-		if (m) return m[1];
+		// Language editions include simple, zh-yue, zh-classical, be-tarask; mobile hosts add `.m`.
+		const m = String(d || "").toLowerCase().replace(/^www\./, "").match(/^([a-z]{2,12}(?:-[a-z]{2,12})*)(?:\.m)?\.wikipedia\.org$/);
+		if (m && !["www", "m", "meta", "commons", "species", "incubator"].includes(m[1])) return m[1];
 	}
 	return CJK_RE.test(String(query || "")) ? "zh" : "en";
 }
 
 function cleanWikiSnippet(raw) {
-	return String(raw || "")
-		.replace(/<[^>]+>/g, "")
-		.replace(/&quot;/g, '"')
-		.replace(/&#0?39;/g, "'")
-		.replace(/&amp;/g, "&")
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
+	// Strip the searchmatch markup first, then decode entities exactly once (`&amp;lt;b&amp;gt;` stays `&lt;b&gt;`).
+	return decodeHtmlEntities(String(raw || "").replace(/<\/?[A-Za-z][^<>]*>/g, ""))
 		.replace(/\s+/g, " ")
 		.trim();
 }

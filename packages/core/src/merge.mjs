@@ -415,6 +415,41 @@ export function normalizeTitleFingerprint(title) {
 	return norm.length >= 10 ? norm.slice(0, 64) : "";
 }
 
+/** Head of a title with up to two " - Site" suffixes removed (same rule as normalizeTitleFingerprint). */
+function titleHead(title) {
+	const fold = (s) => s.toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, "");
+	let head = String(title || "").trim();
+	for (let i = 0; i < 2; i += 1) {
+		const next = head.replace(/\s+(?:[-–—|_·]\s+[^-–—|_·]{1,40})$/, "").trim();
+		if (!next || next === head || fold(next).length < 10) break;
+		head = next;
+	}
+	return head;
+}
+
+/**
+ * Is a title specific enough that the same headline on two different sites means a syndicated copy?
+ * Generic doc titles ("Getting Started | Rollup" vs "Getting Started - Vite") are not.
+ */
+export function isSpecificTitle(title) {
+	const head = titleHead(title);
+	const cjk = (head.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/gu) || []).length;
+	if (cjk >= 14) return true;
+	const latin = head.replace(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/gu, " ").trim();
+	const words = latin.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
+	return latin.replace(/\s+/g, " ").length >= 24 && words.length >= 4;
+}
+
+/**
+ * Title-dedup keys: same registrable site + fingerprint always dedups (translated / mirrored copies);
+ * across sites only high-specificity headlines do (news syndication), never short generic titles.
+ */
+function titleDedupKeys(item) {
+	const fp = normalizeTitleFingerprint(item?.title);
+	if (!fp) return null;
+	return { site: `${getBaseHost(item.url)}|${fp}`, cross: isSpecificTitle(item.title) ? fp : "" };
+}
+
 
 /** Leading locale segment of a URL path (`/en-US/news/1` → "en-us"), or "" when there is none. */
 export function urlLocale(rawUrl) {
@@ -570,14 +605,20 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 	const deferred = [];
 	const seen = new Set();
 	const seenTitles = new Set();
+	const titleSeen = (k) => Boolean(k && (seenTitles.has(`s:${k.site}`) || (k.cross && seenTitles.has(`x:${k.cross}`))));
+	const markTitle = (k) => {
+		if (!k) return;
+		seenTitles.add(`s:${k.site}`);
+		if (k.cross) seenTitles.add(`x:${k.cross}`);
+	};
 	const hostCounts = new Map();
 
 	const tryPick = (key, item) => {
 		if (seen.has(key)) return false;
 		seen.add(key);
 
-		const titleFp = normalizeTitleFingerprint(item.title);
-		if (titleFp && seenTitles.has(titleFp)) {
+		const titleFp = titleDedupKeys(item);
+		if (titleSeen(titleFp)) {
 			// Skip duplicate translated / syndicated mirror of the exact same headline
 			return false;
 		}
@@ -593,7 +634,7 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 			if (host) hostCounts.set(host, (hostCounts.get(host) || 0) + 1);
 		}
 
-		if (titleFp) seenTitles.add(titleFp);
+		markTitle(titleFp);
 		picked.push(item);
 		return true;
 	};
@@ -633,8 +674,8 @@ export function mergeMultiHits(sourceResults, limit, options = {}) {
 	// 3. Backfill from per-host deferred items only if we still have fewer than `limit` hits
 	for (const { item, titleFp } of deferred) {
 		if (picked.length >= limit) break;
-		if (titleFp && seenTitles.has(titleFp)) continue;
-		if (titleFp) seenTitles.add(titleFp);
+		if (titleSeen(titleFp)) continue;
+		markTitle(titleFp);
 		picked.push(item);
 	}
 
